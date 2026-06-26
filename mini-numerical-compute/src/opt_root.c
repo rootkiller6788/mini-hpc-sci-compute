@@ -1,4 +1,5 @@
 #include "opt_root.h"
+#include "linalg.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -370,4 +371,305 @@ double barrier_method(double (*f)(const double*),
     }
     free(g);
     return f(x);
+}
+
+/* =========================================================================
+ *  L8: Simulated Annealing (Kirkpatrick et al., 1983)
+ *
+ *  Global optimization inspired by metallurgical annealing.
+ *  Accepts uphill moves with probability exp(-Delta E / T).
+ *
+ *  Cooling schedule (exponential): T_k = T_0 * alpha^k
+ *  Typical alpha in [0.8, 0.99].
+ *
+ *  Convergence: Under logarithmic cooling T_k = C/log(1+k),
+ *  converges to global minimum with probability 1 (Hajek, 1988).
+ *
+ *  Key property: "uphill moves" escape local minima.
+ *  Application (L7): VLSI placement, traveling salesman, neural net training.
+ * ========================================================================= */
+
+void simulated_annealing(double (*f)(const double*),
+                          void (*neighbor)(const double* current, double* proposed,
+                                           double step_scale),
+                          int dim, double* x, double T0, double alpha,
+                          int max_iter) {
+    double T = T0;
+    double* x_cur  = (double*)malloc(dim * sizeof(double));
+    double* x_prop = (double*)malloc(dim * sizeof(double));
+    memcpy(x_cur, x, dim * sizeof(double));
+    double f_cur = f(x_cur);
+
+    unsigned int seed = 12345;
+
+    for (int iter = 0; iter < max_iter; iter++) {
+        neighbor(x_cur, x_prop, T / T0);
+        double f_prop = f(x_prop);
+
+        double delta = f_prop - f_cur;
+        if (delta < 0.0) {
+            /* Uphill move (minimization: lower is better) */
+            memcpy(x_cur, x_prop, dim * sizeof(double));
+            f_cur = f_prop;
+        } else {
+            /* Metropolis acceptance */
+            double p = exp(-delta / (T + 1e-16));
+            double r = (double)rand() / RAND_MAX;
+            if (r < p) {
+                memcpy(x_cur, x_prop, dim * sizeof(double));
+                f_cur = f_prop;
+            }
+        }
+        T *= alpha;
+    }
+    memcpy(x, x_cur, dim * sizeof(double));
+    free(x_cur); free(x_prop);
+}
+
+/* =========================================================================
+ *  L8: Trust Region Dogleg Method (Powell, 1970)
+ *
+ *  Combines Gauss-Newton step (p_GN) with steepest descent (p_SD)
+ *  within a trust region of radius Delta:
+ *
+ *  If ||p_GN|| <= Delta: use p_GN (full Newton step)
+ *  If ||p_SD|| >= Delta: use (Delta/||p_SD||)*p_SD (steepest descent)
+ *  Else: interpolate p = p_SD + tau*(p_GN - p_SD) s.t. ||p|| = Delta
+ *
+ *  Solves nonlinear least squares: min ||F(x)||^2.
+ * ========================================================================= */
+
+void trust_region_dogleg(
+    void (*residual)(const double* x, double* r, int m),
+    void (*jacobian)(const double* x, double* J, int m, int n),
+    int m, int n, double* x, double Delta0, double eta,
+    int max_iter, double tol) {
+
+    double* r = (double*)malloc(m * sizeof(double));
+    double* J = (double*)malloc(m * n * sizeof(double));
+    double* g = (double*)malloc(n * sizeof(double));
+    double* p = (double*)malloc(n * sizeof(double));
+    double Delta = Delta0;
+
+    for (int iter = 0; iter < max_iter; iter++) {
+        residual(x, r, m);
+        jacobian(x, J, m, n);
+
+        /* Gradient g = J^T * r */
+        for (int i = 0; i < n; i++) {
+            g[i] = 0.0;
+            for (int k = 0; k < m; k++) g[i] += J[k*n + i] * r[k];
+        }
+        if (sqrt(blas_ddot(n, g, g)) < tol) break;
+
+        /* Gauss-Newton step: solve J^T*J * p_GN = -g via Cholesky */
+        double* JTJ = (double*)calloc(n * n, sizeof(double));
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                for (int k = 0; k < m; k++)
+                    JTJ[i*n+j] += J[k*n+i] * J[k*n+j];
+        for (int i = 0; i < n; i++) JTJ[i*n+i] += 1e-12;  /* regularize */
+
+        double* p_GN = (double*)malloc(n * sizeof(double));
+        double* p_SD = (double*)malloc(n * sizeof(double));
+
+        /* Gauss-Newton: JTJ * p_GN = -g */
+        if (cholesky_decomp(n, JTJ) == 0) {
+            double* neg_g = (double*)malloc(n * sizeof(double));
+            for (int i = 0; i < n; i++) neg_g[i] = -g[i];
+            cholesky_solve(n, JTJ, neg_g, p_GN);
+            free(neg_g);
+        } else {
+            for (int i = 0; i < n; i++) p_GN[i] = 0.0;
+        }
+
+        /* Steepest descent: p_SD = -alpha * g,  alpha = ||g||^2/(g^T*JTJ*g) */
+        double gTg = blas_ddot(n, g, g);
+        double gTJTJg = 0.0;
+        for (int i = 0; i < n; i++)
+            for (int j = 0; j < n; j++)
+                gTJTJg += g[i] * JTJ[i*n+j] * g[j];
+        double alpha = gTg / (gTJTJg + 1e-16);
+        for (int i = 0; i < n; i++) p_SD[i] = -alpha * g[i];
+
+        double norm_GN = blas_dnrm2(n, p_GN);
+        double norm_SD = blas_dnrm2(n, p_SD);
+
+        /* Dogleg interpolation */
+        if (norm_GN <= Delta) {
+            memcpy(p, p_GN, n * sizeof(double));
+        } else if (norm_SD >= Delta) {
+            double scl = Delta / norm_SD;
+            for (int i = 0; i < n; i++) p[i] = scl * p_SD[i];
+        } else {
+            /* Find tau s.t. ||p_SD + tau*(p_GN - p_SD)|| = Delta */
+            double* diff = (double*)malloc(n * sizeof(double));
+            for (int i = 0; i < n; i++) diff[i] = p_GN[i] - p_SD[i];
+            double a = blas_ddot(n, diff, diff);
+            double b = 2.0 * blas_ddot(n, p_SD, diff);
+            double c = blas_ddot(n, p_SD, p_SD) - Delta*Delta;
+            double disc = b*b - 4.0*a*c;
+            double tau = (disc > 0) ? (-b + sqrt(disc)) / (2.0*a) : 1.0;
+            if (tau > 1.0) tau = 1.0;
+            for (int i = 0; i < n; i++) p[i] = p_SD[i] + tau * diff[i];
+            free(diff);
+        }
+
+        /* Evaluate actual vs predicted reduction */
+        double f_old = blas_ddot(m, r, r);
+        double* x_new = (double*)malloc(n * sizeof(double));
+        for (int i = 0; i < n; i++) x_new[i] = x[i] + p[i];
+        residual(x_new, r, m);
+        double f_new = blas_ddot(m, r, r);
+
+        double pred_red = -blas_ddot(n, g, p) -
+                          0.5 * blas_ddot(n, p, JTJ);
+        double rho = (pred_red > 1e-16) ? (f_old - f_new) / pred_red : 0.0;
+
+        if (rho > eta) {
+            memcpy(x, x_new, n * sizeof(double));
+        }
+        if (rho > 0.75) Delta *= 2.0;
+        else if (rho < 0.25) Delta *= 0.5;
+        if (Delta < 1e-8) Delta = 1e-8;
+
+        free(JTJ); free(p_GN); free(p_SD); free(x_new);
+    }
+    free(r); free(J); free(g); free(p);
+}
+
+/* =========================================================================
+ *  L8: L-BFGS (Limited-memory BFGS) — Nocedal, 1980
+ *
+ *  Stores only last m vector pairs (s_k, y_k) to approximate
+ *  inverse Hessian, avoiding O(n^2) storage.
+ *
+ *  Two-loop recursion:
+ *    1. Forward: alpha_i = rho_i * s_i^T * q
+ *    2. Backward: q = H0 * q + sum (...) * s_i
+ *
+ *  Default m = 5-10 typically sufficient.
+ *  Standard for large-scale ML optimization (L7: training logreg, SVM).
+ * ========================================================================= */
+
+void lbfgs(double (*f)(const double*),
+           void (*grad)(const double*, double*),
+           int dim, double* x, int m_history, int max_iter, double tol) {
+    if (m_history <= 0) m_history = 5;
+
+    double* g = (double*)malloc(dim * sizeof(double));
+    double* g_old = (double*)malloc(dim * sizeof(double));
+    double* s = (double*)malloc(dim * sizeof(double));
+    double* y = (double*)malloc(dim * sizeof(double));
+    double* q = (double*)malloc(dim * sizeof(double));
+    double* p = (double*)malloc(dim * sizeof(double));
+
+    double** s_hist = (double**)malloc(m_history * sizeof(double*));
+    double** y_hist = (double**)malloc(m_history * sizeof(double*));
+    double*  rho_hist = (double*)malloc(m_history * sizeof(double));
+    for (int i = 0; i < m_history; i++) {
+        s_hist[i] = (double*)calloc(dim, sizeof(double));
+        y_hist[i] = (double*)calloc(dim, sizeof(double));
+    }
+    double* alpha_arr = (double*)malloc(m_history * sizeof(double));
+
+    grad(x, g);
+    int hist_idx = 0;
+
+    for (int iter = 0; iter < max_iter; iter++) {
+        double g_norm = blas_dnrm2(dim, g);
+        if (g_norm < tol) break;
+
+        /* Two-loop recursion for direction p = -H * g */
+        memcpy(q, g, dim * sizeof(double));
+        int n_used = (hist_idx < m_history) ? hist_idx : m_history;
+
+        for (int i = 0; i < n_used; i++) {
+            int idx = (hist_idx - 1 - i + m_history) % m_history;
+            alpha_arr[idx] = rho_hist[idx] * blas_ddot(dim, s_hist[idx], q);
+            blas_daxpy(dim, -alpha_arr[idx], y_hist[idx], q);
+        }
+
+        /* H0 = gamma * I, gamma = s_{k-1}^T*y_{k-1} / y_{k-1}^T*y_{k-1} */
+        double gamma = 1.0;
+        if (n_used > 0) {
+            int last = (hist_idx - 1 + m_history) % m_history;
+            double sy = blas_ddot(dim, s_hist[last], y_hist[last]);
+            double yy = blas_ddot(dim, y_hist[last], y_hist[last]);
+            gamma = sy / (yy + 1e-16);
+        }
+        for (int i = 0; i < dim; i++) p[i] = -gamma * q[i];
+
+        for (int i = 0; i < n_used; i++) {
+            int idx = (hist_idx - n_used + i + m_history) % m_history;
+            double beta = rho_hist[idx] * blas_ddot(dim, y_hist[idx], p);
+            blas_daxpy(dim, alpha_arr[idx] - beta, s_hist[idx], p);
+        }
+
+        /* Line search (simple backtracking) */
+        double step = 1.0;
+        double f0 = f(x);
+        double* x_try = (double*)malloc(dim * sizeof(double));
+        for (int ls = 0; ls < 20; ls++) {
+            for (int i = 0; i < dim; i++) x_try[i] = x[i] + step * p[i];
+            if (f(x_try) < f0) break;
+            step *= 0.5;
+        }
+
+        memcpy(g_old, g, dim * sizeof(double));
+        for (int i = 0; i < dim; i++) s[i] = step * p[i];
+        for (int i = 0; i < dim; i++) x[i] += s[i];
+
+        grad(x, g);
+        for (int i = 0; i < dim; i++) y[i] = g[i] - g_old[i];
+
+        double ys = blas_ddot(dim, y, s);
+        if (ys > 1e-16) {
+            int idx = hist_idx % m_history;
+            memcpy(s_hist[idx], s, dim * sizeof(double));
+            memcpy(y_hist[idx], y, dim * sizeof(double));
+            rho_hist[idx] = 1.0 / ys;
+            hist_idx++;
+        }
+        free(x_try);
+    }
+
+    free(g); free(g_old); free(s); free(y); free(q); free(p);
+    free(alpha_arr); free(rho_hist);
+    for (int i = 0; i < m_history; i++) { free(s_hist[i]); free(y_hist[i]); }
+    free(s_hist); free(y_hist);
+}
+
+/* =========================================================================
+ *  L4: Gold Section Search — 1D unimodal function minimizer
+ *
+ *  Uses golden ratio phi = (1+sqrt(5))/2 ~ 1.618.
+ *  At each step, evaluates one new point, reduces interval by ~38.2%.
+ *  Optimal worst-case reduction for comparison-based 1D search.
+ *
+ *  Theorem (Kiefer, 1953): Golden section is minimax-optimal among
+ *  all sequential search methods for Lipschitz-continuous unimodal
+ *  functions when only function evaluations are available.
+ * ========================================================================= */
+
+double golden_section_search(double (*f)(double), double a, double b,
+                              double tol, int max_iter) {
+    double phi = (1.0 + sqrt(5.0)) / 2.0;
+    double c = b - (b - a) / phi;
+    double d = a + (b - a) / phi;
+
+    for (int i = 0; i < max_iter; i++) {
+        if (fabs(b - a) < tol) return (a + b) / 2.0;
+
+        if (f(c) < f(d)) {
+            b = d;
+            d = c;
+            c = b - (b - a) / phi;
+        } else {
+            a = c;
+            c = d;
+            d = a + (b - a) / phi;
+        }
+    }
+    return (a + b) / 2.0;
 }

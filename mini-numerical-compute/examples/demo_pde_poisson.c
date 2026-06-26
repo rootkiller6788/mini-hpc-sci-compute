@@ -1,7 +1,11 @@
 #include <stdio.h>
 #include <math.h>
 #include <stdlib.h>
-#include "./pde_solver.h"
+#include <string.h>
+#include "pde_solver.h"
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 
 static double rhs_poisson(double* f, int nx, int ny, double dx, double dy) {
     for (int i = 0; i < ny; i++) {

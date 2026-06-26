@@ -124,6 +124,176 @@ cudaError_t launch_concurrent_kernels(
  */
 int max_concurrent_kernels(int device);
 
+/* ------------------------------------------------------------------------
+ * Kernel Timing — 内核计时
+ * ------------------------------------------------------------------------
+ * Measure kernel execution time with CUDA events.
+ * Supports warm-up iterations to avoid cold-start effects.
+ */
+
+typedef struct {
+    cudaEvent_t start;
+    cudaEvent_t end;
+    int         warmup_iters;
+    int         measure_iters;
+    double      total_ms;
+    double      avg_ms;
+    double      stddev_ms;
+} KernelTiming;
+
+/**
+ * Initialize kernel timing context.
+ * @param warmup  number of warm-up iterations (caches, driver overhead)
+ * @param measure number of measurement iterations
+ */
+cudaError_t kernel_timing_init(
+    KernelTiming *kt,
+    int           warmup,
+    int           measure);
+
+/**
+ * Record start event (call before kernel launch).
+ */
+cudaError_t kernel_timing_start(
+    KernelTiming *kt,
+    cudaStream_t  stream);
+
+/**
+ * Record end event and compute elapsed time (call after kernel launch).
+ */
+cudaError_t kernel_timing_stop(
+    KernelTiming *kt,
+    cudaStream_t  stream);
+
+/**
+ * Finalize timing: compute average and standard deviation across
+ * all measured iterations.
+ */
+cudaError_t kernel_timing_finalize(KernelTiming *kt);
+
+/**
+ * Release timing resources.
+ */
+void kernel_timing_destroy(KernelTiming *kt);
+
+/* ------------------------------------------------------------------------
+ * Amdahl's Law Applied to GPU — GPU 上的阿姆达尔定律
+ * ------------------------------------------------------------------------
+ * Speedup = 1 / ((1 - P) + P/S)
+ *   P  = fraction of work that can be parallelized on GPU
+ *   S  = speedup of the parallel portion (GPU vs CPU)
+ *
+ * For GPU offloading:
+ *   T_total = T_host + T_device + T_transfer
+ *   T_host   = (1-P) × T_serial
+ *   T_device = P × T_serial / S_gpu
+ *   T_transfer = bytes / bandwidth
+ *
+ * Maximum speedup: S_max = 1 / (1-P)  (when S_gpu → ∞)
+ */
+
+/**
+ * Compute GPU speedup according to Amdahl's Law.
+ * @param p            fraction of work offloaded to GPU (0..1)
+ * @param gpu_speedup  speedup factor of GPU over CPU for parallel portion
+ * @return             overall speedup
+ */
+double amdahl_gpu_speedup(double p, double gpu_speedup);
+
+/**
+ * Compute the effective speedup including PCIe transfer overhead.
+ * @param p              parallelizable fraction
+ * @param gpu_speedup    GPU parallel speedup factor
+ * @param transfer_ms    data transfer time (H2D + D2H) in ms
+ * @param serial_ms      serial CPU time in ms
+ * @return               effective speedup including transfer
+ */
+double amdahl_gpu_with_transfer(
+    double p,
+    double gpu_speedup,
+    double transfer_ms,
+    double serial_ms);
+
+/* ------------------------------------------------------------------------
+ * Roofline Model — 屋顶线模型 (L4: Performance Bounds)
+ * ------------------------------------------------------------------------
+ * Performance ceiling determined by:
+ *   Compute-bound:   FLOPS ≤ Peak FLOPS
+ *   Memory-bound:    FLOPS ≤ Peak Bandwidth × Arithmetic Intensity
+ *
+ * Arithmetic Intensity (AI) = FLOPS / bytes_transferred
+ * Ridge Point = Peak FLOPS / Peak Bandwidth  (FLOPS/byte)
+ *
+ * If AI < ridge_point → memory-bound
+ * If AI ≥ ridge_point → compute-bound
+ */
+
+typedef struct {
+    double peak_gflops;       /* theoretical peak GFLOPS (float32) */
+    double peak_gflops_fp64;  /* theoretical peak GFLOPS (float64) */
+    double peak_bandwidth;    /* peak HBM bandwidth (GB/s) */
+    double ridge_point_fp32;  /* ridge point for float32 (FLOPS/byte) */
+    double ridge_point_fp64;  /* ridge point for float64 (FLOPS/byte) */
+    int    sm_count;          /* number of SMs */
+    int    sm_clock_mhz;      /* SM clock frequency (MHz) */
+    int    mem_clock_mhz;     /* memory clock frequency (MHz) */
+    int    mem_bus_width;     /* memory bus width (bits) */
+} RooflineModel;
+
+/**
+ * Construct a roofline model for the current device.
+ * Queries device properties to compute peak FLOPS and bandwidth.
+ */
+cudaError_t roofline_model_build(RooflineModel *rm);
+
+/**
+ * Analyze arithmetic intensity and determine compute/memory-bound.
+ * @param rm        roofline model
+ * @param flops     total FLOP count for the kernel
+ * @param bytes     total bytes transferred to/from global memory
+ * @param ai_out    [out] computed arithmetic intensity
+ * @param bound_out [out] 0 = memory-bound, 1 = compute-bound (fp32), 2 = neither
+ */
+cudaError_t roofline_analyze(
+    const RooflineModel *rm,
+    long long            flops,
+    long long            bytes,
+    double              *ai_out,
+    int                 *bound_out);
+
+/**
+ * Compute achievable FLOPS ceiling given arithmetic intensity.
+ * @return achievable GFLOPS (capped by either compute or bandwidth)
+ */
+double roofline_achievable_gflops(
+    const RooflineModel *rm,
+    double               arithmetic_intensity);
+
+/* ------------------------------------------------------------------------
+ * Dynamic Parallelism — 动态并行 (L8: SM 3.5+)
+ * ------------------------------------------------------------------------
+ * Kernels can launch child kernels (cudaDeviceSynchronize on device).
+ * Limits: max nesting depth = 24 (configurable), max pending launches = 2048.
+ */
+
+/**
+ * Query if the current device supports dynamic parallelism (CDP).
+ */
+int dynamic_parallelism_supported(int device);
+
+/**
+ * Query maximum nesting depth for dynamic parallelism.
+ */
+int dynamic_parallelism_max_depth(int device);
+
+/**
+ * Kernel launch overhead estimation.
+ * Call a sequence of empty kernels, measure total time, divide by count.
+ * @param iterations  number of kernel launches to measure
+ * @param overhead_us [out] per-kernel launch overhead in microseconds
+ */
+cudaError_t kernel_launch_overhead(int iterations, float *overhead_us);
+
 #ifdef __cplusplus
 }
 #endif

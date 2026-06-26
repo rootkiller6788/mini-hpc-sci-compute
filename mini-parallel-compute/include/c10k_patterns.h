@@ -56,7 +56,7 @@ typedef enum {
 
 /* Forward declarations */
 typedef struct reactor   reactor_t;
-typedef struct handler   event_handler_t;
+typedef struct event_handler event_handler_t;
 typedef struct proactor  proactor_t;
 
 /* ── Event handler (callback) interface ────────────────────────────────── */
@@ -96,7 +96,7 @@ typedef struct async_op {
     int                  fd;
     void                *buffer;
     size_t               count;
-    off_t                offset;
+    int64_t               offset;
     completion_callback  cb;
     void                *user_data;
     int                  in_flight;

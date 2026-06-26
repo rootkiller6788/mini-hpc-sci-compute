@@ -160,7 +160,7 @@ cudaError_t mpi_intra_node_p2p_reduce(
     int    num_gpus);
 
 #else
-/* Stubs when MPI is not available */
+/* Fallback implementations when USE_MPI is not defined */
 
 static inline cudaError_t mpi_device_buffer_alloc(void **d_buf, size_t bytes)
 {
@@ -197,6 +197,120 @@ cudaError_t mps_mig_status(void);
  * Returns 0 if MIG is not enabled or not supported.
  */
 int mig_instance_count(int device);
+
+/* ------------------------------------------------------------------------
+ * Ring Allreduce — 环状全规约 (L5: Algorithm; L8: Advanced)
+ * ------------------------------------------------------------------------
+ * Implements the ring-based allreduce algorithm used by NCCL.
+ *
+ * For N GPUs, data of size S:
+ *   Step 1: Scatter-Reduce   (N-1 rounds, each sends S/N)
+ *   Step 2: AllGather        (N-1 rounds, each sends S/N)
+ *   Total bytes per GPU: 2 × (N-1)/N × S ≈ 2S for large N
+ *
+ * Compared to naive tree reduce + broadcast: 2× the data, but
+ * fully pipelined with no single bottleneck.
+ */
+
+/**
+ * Perform a ring-based allreduce (sum) on float data across num_gpus GPUs.
+ *
+ * Algorithm:
+ *   1. Each GPU partitions its data into N chunks.
+ *   2. For chunk c (0..N-2): GPU i receives chunk (i-c-1) mod N from GPU i-1,
+ *      adds to local chunk, sends to GPU i+1.
+ *   3. AllGather: GPU i sends its accumulated chunk (i+1) to GPU i+1,
+ *      and receives from GPU i-1.
+ *
+ * @param d_data     device pointer (input and output, overwritten)
+ * @param count      number of float elements
+ * @param num_gpus   number of GPUs in the ring
+ * @return cudaSuccess or error
+ */
+cudaError_t ring_allreduce_sum(
+    float *d_data,
+    int    count,
+    int    num_gpus);
+
+/**
+ * GPU-aware broadcast: device 0 sends to all other devices.
+ * Uses a binary tree pattern if num_gpus > 2, or direct P2P for 2 GPUs.
+ */
+cudaError_t gpu_broadcast(
+    void  *d_data,
+    size_t bytes,
+    int    root_device,
+    int    num_gpus);
+
+/**
+ * GPU-aware gather: all devices send to root_device.
+ * Uses P2P copies directly.
+ */
+cudaError_t gpu_gather(
+    void  *d_send,
+    void  *d_recv,    /* only valid on root_device */
+    size_t bytes_per_gpu,
+    int    root_device,
+    int    num_gpus);
+
+/* ------------------------------------------------------------------------
+ * NUMA Affinity — NUMA 亲和性 (L3: Engineering)
+ * ------------------------------------------------------------------------
+ * On multi-socket systems, GPUs are attached to specific NUMA nodes.
+ * For optimal performance:
+ *   - Place host memory on the NUMA node closest to the GPU
+ *   - Pin host threads to CPUs in the same NUMA node as the GPU
+ *
+ * nvidia-smi topo -m shows the NUMA affinity.
+ */
+
+/**
+ * Query the NUMA node ID for a given GPU.
+ * Returns -1 if NUMA information is not available.
+ * Uses NVML to query the PCIe bus ID and map to NUMA node.
+ */
+int gpu_numa_node(int device);
+
+/**
+ * Query the closest CPU cores (by NUMA distance) for a given GPU.
+ * @param device      GPU device ID
+ * @param cpu_count   [out] number of CPU cores in the same NUMA node
+ * @param cpu_ids     [out] array of logical CPU IDs (caller allocates, size cpu_count)
+ * @param max_cpus    maximum size of cpu_ids array
+ * @return cudaSuccess or error
+ */
+cudaError_t gpu_numa_cpus(
+    int   device,
+    int  *cpu_count,
+    int  *cpu_ids,
+    int   max_cpus);
+
+/* ------------------------------------------------------------------------
+ * Collective Communication Patterns — 集合通信模式 (L8: Advanced)
+ * ------------------------------------------------------------------------
+ * All-to-all communication pattern used in distributed training and
+ * HPC applications (FFT, matrix transpose, MoE routing).
+ */
+
+/**
+ * All-to-all personalized exchange across num_gpus GPUs using P2P.
+ * Each GPU i sends send_buf[i*gpu] to GPU gpu.
+ * @param send_buf  device pointer, size = num_gpus * bytes_per_gpu
+ * @param recv_buf  device pointer, size = num_gpus * bytes_per_gpu
+ * @param bytes_per_gpu  bytes exchanged with each peer
+ * @param num_gpus  number of GPUs
+ */
+cudaError_t gpu_alltoall(
+    void  *send_buf,
+    void  *recv_buf,
+    size_t bytes_per_gpu,
+    int    num_gpus);
+
+/**
+ * Print a summary of the multi-GPU system configuration.
+ * Includes: GPU count, NVLink topology, NUMA affinity, P2P availability.
+ */
+cudaError_t system_topology_summary(void);
 
 #ifdef __cplusplus
 }

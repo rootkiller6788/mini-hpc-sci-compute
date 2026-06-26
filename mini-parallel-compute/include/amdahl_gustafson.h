@@ -95,6 +95,14 @@ double ag_isoefficiency(double parallel_fraction, int num_procs,
 double ag_predict_runtime(double serial_time, double parallel_time,
                           int num_procs, double comm_cost);
 
+/* ── Core speedup formulas (also in data_task_parallel.h) ──────────────── */
+
+/* Amdahl's Law: speedup = 1 / ((1-p) + p/n) */
+double amdahl_speedup(double parallel_fraction, int num_proc);
+
+/* Gustafson's Law: speedup = n + (1-n)*p */
+double gustafson_speedup(double parallel_fraction, int num_proc);
+
 #ifdef __cplusplus
 }
 #endif

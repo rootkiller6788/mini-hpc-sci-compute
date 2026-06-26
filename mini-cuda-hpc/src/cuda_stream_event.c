@@ -181,3 +181,106 @@ cudaError_t stream_event_device_info(int device)
     err = cudaSetDevice(current);
     return err;
 }
+
+/* ====================================================================
+ * Stream Callback
+ * ==================================================================== */
+
+cudaError_t stream_add_callback(
+    cudaStream_t   stream,
+    StreamCallback callback,
+    void          *user_data)
+{
+    unsigned int flags = 0;
+
+    if (!callback) return cudaErrorInvalidValue;
+
+    return cudaStreamAddCallback(stream, callback, user_data, flags);
+}
+
+/* ====================================================================
+ * Stream Priority
+ * ==================================================================== */
+
+cudaError_t stream_create_with_priority(
+    cudaStream_t *stream,
+    int           priority,
+    unsigned int  flags)
+{
+    if (!stream) return cudaErrorInvalidValue;
+    return cudaStreamCreateWithPriority(stream, flags, priority);
+}
+
+cudaError_t stream_priority_range(int *least, int *greatest)
+{
+    if (!least || !greatest) return cudaErrorInvalidValue;
+    return cudaDeviceGetStreamPriorityRange(least, greatest);
+}
+
+/* ====================================================================
+ * Batch Event Chain
+ * ==================================================================== */
+
+cudaError_t event_chain_create(EventChain *chain, int stages)
+{
+    int i;
+
+    if (!chain || stages <= 0 || stages > 32)
+        return cudaErrorInvalidValue;
+
+    chain->events = (cudaEvent_t*)calloc(stages, sizeof(cudaEvent_t));
+    if (!chain->events) return cudaErrorMemoryAllocation;
+
+    chain->num_events = stages;
+    chain->stages     = stages;
+
+    for (i = 0; i < stages; i++) {
+        cudaError_t err;
+        err = cudaEventCreateWithFlags(&chain->events[i],
+            cudaEventDisableTiming);
+        if (err != cudaSuccess) {
+            event_chain_destroy(chain);
+            return err;
+        }
+    }
+
+    return cudaSuccess;
+}
+
+cudaError_t event_chain_record(
+    EventChain   *chain,
+    cudaStream_t  stream,
+    int           stage_idx)
+{
+    if (!chain || !chain->events) return cudaErrorInvalidValue;
+    if (stage_idx < 0 || stage_idx >= chain->num_events)
+        return cudaErrorInvalidValue;
+
+    return cudaEventRecord(chain->events[stage_idx], stream);
+}
+
+cudaError_t event_chain_wait(
+    EventChain   *chain,
+    cudaStream_t  stream,
+    int           stage_idx)
+{
+    if (!chain || !chain->events) return cudaErrorInvalidValue;
+    if (stage_idx < 0 || stage_idx >= chain->num_events)
+        return cudaErrorInvalidValue;
+
+    return cudaStreamWaitEvent(stream, chain->events[stage_idx], 0);
+}
+
+void event_chain_destroy(EventChain *chain)
+{
+    int i;
+
+    if (!chain || !chain->events) return;
+
+    for (i = 0; i < chain->num_events; i++) {
+        cudaEventDestroy(chain->events[i]);
+    }
+
+    free(chain->events);
+    memset(chain, 0, sizeof(EventChain));
+}

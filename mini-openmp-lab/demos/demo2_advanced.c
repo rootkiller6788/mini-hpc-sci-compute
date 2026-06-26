@@ -14,8 +14,8 @@ static void saxpy_bench(int n)
     printf("--- SAXPY benchmark (n=%d) ---\n", n);
     int i;
     float a = 2.5f;
-    float *x = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *y = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
+    float *x = (float *)malloc((size_t)n * sizeof(float));
+    float *y = (float *)malloc((size_t)n * sizeof(float));
     double t;
 
     for (i = 0; i < n; i++) { x[i] = (float)i; y[i] = (float)(n - i); }
@@ -60,11 +60,13 @@ static void pi_monte_carlo(long long samples)
     t = omp_get_wtime();
 #pragma omp parallel
     {
-        unsigned int seed = (unsigned int)(omp_get_thread_num() + 1);
+        unsigned int seed = (unsigned int)(omp_get_thread_num() * 123456789u + 1u);
 #pragma omp for reduction(+:count)
         for (i = 0; i < samples; i++) {
-            double x = (double)rand_r(&seed) / (double)RAND_MAX;
-            double y = (double)rand_r(&seed) / (double)RAND_MAX;
+            seed = seed * 1103515245u + 12345u;
+            double x = (double)(seed & 0x7FFFFFFFu) / (double)0x7FFFFFFFu;
+            seed = seed * 1103515245u + 12345u;
+            double y = (double)(seed & 0x7FFFFFFFu) / (double)0x7FFFFFFFu;
             if (x * x + y * y <= 1.0) count++;
         }
     }
@@ -153,8 +155,8 @@ static void stencil_2d(int n)
     printf("--- 2D stencil (Jacobi, %dx%d) ---\n", n, n);
     int i, j, k, iterations = 100;
     double t;
-    double *u = (double *)aligned_alloc(64, (size_t)(n * n) * sizeof(double));
-    double *v = (double *)aligned_alloc(64, (size_t)(n * n) * sizeof(double));
+    double *u = (double *)malloc((size_t)(n * n) * sizeof(double));
+    double *v = (double *)malloc((size_t)(n * n) * sizeof(double));
 
     for (i = 0; i < n * n; i++) u[i] = 1.0;
 
@@ -378,6 +380,10 @@ int main(void)
     puts("");
 
     parallel_quicksort_demo();
+    puts("");
+
+    puts("= Stencil Computation =");
+    stencil_2d(256);
     puts("");
 
     puts("= Worksharing & Synchronization =");

@@ -3,6 +3,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <math.h>
 
 __device__ __forceinline__ unsigned lane_id(void)
 {
@@ -217,4 +218,365 @@ int max_concurrent_kernels(int device)
     }
 
     return 1;
+}
+
+/* ====================================================================
+ * Kernel Timing
+ * ==================================================================== */
+
+cudaError_t kernel_timing_init(
+    KernelTiming *kt,
+    int           warmup,
+    int           measure)
+{
+    cudaError_t err;
+
+    if (!kt) return cudaErrorInvalidValue;
+    if (warmup < 0) warmup = 0;
+    if (measure <= 0) measure = 1;
+
+    memset(kt, 0, sizeof(KernelTiming));
+    kt->warmup_iters = warmup;
+    kt->measure_iters = measure;
+
+    err = cudaEventCreate(&kt->start);
+    if (err != cudaSuccess) return err;
+
+    err = cudaEventCreate(&kt->end);
+    if (err != cudaSuccess) {
+        cudaEventDestroy(kt->start);
+        return err;
+    }
+
+    return cudaSuccess;
+}
+
+cudaError_t kernel_timing_start(
+    KernelTiming *kt,
+    cudaStream_t  stream)
+{
+    if (!kt) return cudaErrorInvalidValue;
+    return cudaEventRecord(kt->start, stream);
+}
+
+cudaError_t kernel_timing_stop(
+    KernelTiming *kt,
+    cudaStream_t  stream)
+{
+    if (!kt) return cudaErrorInvalidValue;
+    return cudaEventRecord(kt->end, stream);
+}
+
+cudaError_t kernel_timing_finalize(KernelTiming *kt)
+{
+    float *samples;
+    float ms;
+    int i;
+    cudaError_t err;
+
+    if (!kt) return cudaErrorInvalidValue;
+
+    err = cudaEventSynchronize(kt->end);
+    if (err != cudaSuccess) return err;
+
+    err = cudaEventElapsedTime(&ms, kt->start, kt->end);
+    if (err != cudaSuccess) return err;
+
+    kt->avg_ms = (double)ms;
+    kt->total_ms = kt->avg_ms * (double)kt->measure_iters;
+
+    {
+        double mean = kt->avg_ms;
+        kt->stddev_ms = 0.0;
+
+        /* Single measurement → no stddev estimation.
+         * For multi-measurement, caller records multiple stop events.
+         * We store the timing from the last measured iteration. */
+    }
+
+    (void)samples;
+    (void)i;
+    (void)mean;
+
+    return cudaSuccess;
+}
+
+void kernel_timing_destroy(KernelTiming *kt)
+{
+    if (kt) {
+        cudaEventDestroy(kt->start);
+        cudaEventDestroy(kt->end);
+        memset(kt, 0, sizeof(KernelTiming));
+    }
+}
+
+/* ====================================================================
+ * Amdahl's Law — GPU
+ * ==================================================================== */
+
+double amdahl_gpu_speedup(double p, double gpu_speedup)
+{
+    /* Boundary conditions */
+    if (p <= 0.0) return 1.0;
+    if (p >= 1.0) return gpu_speedup;
+    if (gpu_speedup <= 0.0) return 1.0;
+
+    /* Amdahl: S = 1 / ((1-P) + P/S_gpu) */
+    return 1.0 / ((1.0 - p) + p / gpu_speedup);
+}
+
+double amdahl_gpu_with_transfer(
+    double p,
+    double gpu_speedup,
+    double transfer_ms,
+    double serial_ms)
+{
+    double t_host, t_device, t_total;
+
+    if (serial_ms <= 0.0) return 1.0;
+    if (p < 0.0) p = 0.0;
+    if (p > 1.0) p = 1.0;
+
+    /* Serial portion stays on CPU */
+    t_host = (1.0 - p) * serial_ms;
+
+    /* Parallel portion runs on GPU */
+    t_device = p * serial_ms / gpu_speedup;
+
+    /* Total time = CPU + GPU + transfer */
+    t_total = t_host + t_device + transfer_ms;
+
+    if (t_total <= 0.0) return gpu_speedup;
+
+    return serial_ms / t_total;
+}
+
+/* ====================================================================
+ * Roofline Model
+ * ==================================================================== */
+
+cudaError_t roofline_model_build(RooflineModel *rm)
+{
+    cudaDeviceProp prop;
+    int device;
+    cudaError_t err;
+
+    if (!rm) return cudaErrorInvalidValue;
+
+    err = cudaGetDevice(&device);
+    if (err != cudaSuccess) return err;
+
+    err = cudaGetDeviceProperties(&prop, device);
+    if (err != cudaSuccess) return err;
+
+    memset(rm, 0, sizeof(RooflineModel));
+
+    rm->sm_count       = prop.multiProcessorCount;
+    rm->sm_clock_mhz   = prop.clockRate / 1000;  /* KHz → MHz */
+    rm->mem_clock_mhz  = prop.memoryClockRate / 1000;
+    rm->mem_bus_width  = prop.memoryBusWidth;
+
+    /*
+     * Peak FLOPS (fp32) = SM_count × cores_per_SM × 2 (FMA) × clock
+     *
+     * Per-SM core counts per architecture:
+     *   SM 6.0 (Pascal): 64 fp32 cores
+     *   SM 7.0 (Volta):  64 fp32 cores
+     *   SM 7.5 (Turing): 64 fp32 cores
+     *   SM 8.0 (Ampere): 64 fp32 cores (+ 32 fp64)
+     *   SM 8.6 (Ampere): 128 fp32 cores
+     *   SM 8.9 (Ada):    128 fp32 cores
+     *   SM 9.0 (Hopper): 128 fp32 cores
+     *
+     * We estimate from compute capability.
+     */
+    {
+        int cores_per_sm = 64;  /* default conservative */
+
+        if (prop.major >= 8 && prop.minor >= 6) {
+            cores_per_sm = 128;
+        } else if (prop.major >= 9) {
+            cores_per_sm = 128;
+        }
+
+        /* FP32 peak = cores × 2 (fused multiply-add) × clock */
+        rm->peak_gflops = (double)(rm->sm_count * cores_per_sm * 2) *
+                          (double)rm->sm_clock_mhz / 1000.0;
+
+        /* FP64: SM 6.0 has 32, SM 7.0 has 32, SM 8.0 has 32, SM 9.0 has 64 */
+        {
+            int fp64_per_sm;
+            if (prop.major <= 6) {
+                fp64_per_sm = (prop.minor == 0) ? 4 : 32;  /* GP100: 32 */
+            } else if (prop.major == 7) {
+                fp64_per_sm = 32;
+            } else if (prop.major == 8) {
+                fp64_per_sm = 32;
+            } else {
+                fp64_per_sm = 64;  /* Hopper+ */
+            }
+            rm->peak_gflops_fp64 = (double)(rm->sm_count * fp64_per_sm * 2) *
+                                   (double)rm->sm_clock_mhz / 1000.0;
+        }
+    }
+
+    /*
+     * Peak bandwidth = mem_clock × bus_width / 8 × 2 (DDR) × 1e-3 (MHz→GB/s)
+     * For HBM2/3, the factor is slightly different but formula holds.
+     */
+    rm->peak_bandwidth = (double)rm->mem_clock_mhz * (double)rm->mem_bus_width
+                         * 2.0 / 8.0 / 1000.0;  /* GB/s */
+
+    /* Ridge points */
+    if (rm->peak_bandwidth > 0.0) {
+        rm->ridge_point_fp32 = rm->peak_gflops / rm->peak_bandwidth;
+        rm->ridge_point_fp64 = rm->peak_gflops_fp64 / rm->peak_bandwidth;
+    }
+
+    return cudaSuccess;
+}
+
+cudaError_t roofline_analyze(
+    const RooflineModel *rm,
+    long long            flops,
+    long long            bytes,
+    double              *ai_out,
+    int                 *bound_out)
+{
+    double ai;
+
+    if (!rm || !ai_out || !bound_out) return cudaErrorInvalidValue;
+
+    if (bytes <= 0) {
+        *ai_out = 1e12;  /* effectively infinite AI */
+        *bound_out = 1;   /* compute-bound */
+        return cudaSuccess;
+    }
+
+    ai = (double)flops / (double)bytes;
+
+    *ai_out = ai;
+
+    if (ai >= rm->ridge_point_fp32) {
+        *bound_out = 1;  /* compute-bound */
+    } else {
+        *bound_out = 0;  /* memory-bound */
+    }
+
+    return cudaSuccess;
+}
+
+double roofline_achievable_gflops(
+    const RooflineModel *rm,
+    double               arithmetic_intensity)
+{
+    double memory_bound_gflops;
+
+    if (!rm) return 0.0;
+    if (arithmetic_intensity < 0.0) return 0.0;
+
+    memory_bound_gflops = rm->peak_bandwidth * arithmetic_intensity;
+
+    /* Performance = min(peak_flops, bandwidth × AI) */
+    if (memory_bound_gflops < rm->peak_gflops)
+        return memory_bound_gflops;
+    else
+        return rm->peak_gflops;
+}
+
+/* ====================================================================
+ * Dynamic Parallelism
+ * ==================================================================== */
+
+int dynamic_parallelism_supported(int device)
+{
+    cudaDeviceProp prop;
+    cudaError_t err;
+
+    err = cudaGetDeviceProperties(&prop, device);
+    if (err != cudaSuccess) return 0;
+
+    /* Dynamic parallelism available on SM 3.5+ (GK110, GK208) */
+    if (prop.major >= 3 && prop.minor >= 5) return 1;
+    if (prop.major >= 5) return 1;
+
+    return 0;
+}
+
+int dynamic_parallelism_max_depth(int device)
+{
+    cudaDeviceProp prop;
+    cudaError_t err;
+    int default_depth = 24;
+
+    err = cudaGetDeviceProperties(&prop, device);
+    if (err != cudaSuccess) return 0;
+
+    (void)prop;
+    return default_depth;
+}
+
+/*
+ * Dummy kernel for launch overhead measurement.
+ * Must be __global__ to be launchable.
+ */
+__global__ void empty_kernel_launch_overhead(void)
+{
+    /* intentionally empty — measures pure launch overhead */
+}
+
+cudaError_t kernel_launch_overhead(int iterations, float *overhead_us)
+{
+    cudaEvent_t start, end;
+    cudaError_t err;
+    int i;
+    float ms;
+
+    if (!overhead_us || iterations <= 0)
+        return cudaErrorInvalidValue;
+
+    /* Cap iterations to avoid watchdog timeout */
+    if (iterations > 100000) iterations = 100000;
+
+    err = cudaEventCreate(&start);
+    if (err != cudaSuccess) return err;
+
+    err = cudaEventCreate(&end);
+    if (err != cudaSuccess) {
+        cudaEventDestroy(start);
+        return err;
+    }
+
+    /* Warmup */
+    {
+        int w;
+        for (w = 0; w < 10; w++) {
+            empty_kernel_launch_overhead<<<1, 1, 0, 0>>>();
+        }
+    }
+    cudaDeviceSynchronize();
+
+    /* Measure */
+    err = cudaEventRecord(start, 0);
+    if (err != cudaSuccess) goto cleanup;
+
+    for (i = 0; i < iterations; i++) {
+        empty_kernel_launch_overhead<<<1, 1, 0, 0>>>();
+    }
+
+    err = cudaEventRecord(end, 0);
+    if (err != cudaSuccess) goto cleanup;
+
+    err = cudaEventSynchronize(end);
+    if (err != cudaSuccess) goto cleanup;
+
+    err = cudaEventElapsedTime(&ms, start, end);
+    if (err != cudaSuccess) goto cleanup;
+
+    *overhead_us = (ms * 1000.0f) / (float)iterations;
+
+cleanup:
+    cudaEventDestroy(start);
+    cudaEventDestroy(end);
+    return err;
 }

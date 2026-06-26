@@ -179,6 +179,127 @@ int wmma_is_supported(void);
 int mig_is_supported(int device);
 int mps_is_configured(int device);
 
+/* ------------------------------------------------------------------------
+ * Atomics — 原子操作 (L2: Core Concepts)
+ * ------------------------------------------------------------------------
+ * Atomic operations guarantee read-modify-write atomicity across threads.
+ * All atomics return the old value before modification.
+ *
+ * Typical GPU atomics:
+ *   atomicAdd, atomicSub, atomicExch, atomicMin, atomicMax
+ *   atomicAnd, atomicOr, atomicXor, atomicCAS (compare-and-swap)
+ *
+ * Performance: atomics on shared memory are much faster than global memory.
+ * Contention: many threads hitting the same address → serialize.
+ */
+
+/* Host-side wrappers for atomic functions (declarations only;
+ * actual atomics are __device__ functions called from kernel code). */
+
+/**
+ * Compute a histogram using atomicAdd on global memory.
+ * Callable from a __global__ kernel.
+ * @param data    input array
+ * @param hist    output histogram (pre-zeroed)
+ * @param n       number of input elements
+ * @param n_bins  number of histogram bins
+ */
+__global__ void histogram_kernel(
+    const float *data,
+    int         *hist,
+    int          n,
+    int          n_bins);
+
+/**
+ * Atomic floating-point add (not natively supported in CUDA).
+ * Implements fadd via atomicCAS loop.
+ * @param addr   pointer to float in global or shared memory
+ * @param val    value to add
+ * @return       old value at addr
+ */
+__device__ __forceinline__ float atomicAdd_float(float *addr, float val);
+
+/**
+ * Atomic double-precision add.
+ */
+__device__ __forceinline__ double atomicAdd_double(double *addr, double val);
+
+/* ------------------------------------------------------------------------
+ * Block-Level Reduction — 块级规约 (L5: Algorithm)
+ * ------------------------------------------------------------------------
+ * Full reduction within a thread block using shared memory.
+ * This is the fundamental building block for:
+ *   - Sum, min, max, product across a block
+ *   - One-pass statistics (mean, variance)
+ *   - Layer normalization in neural networks
+ */
+
+/**
+ * Block-level sum reduction.
+ * All threads in the block call this; result returned in thread 0.
+ * @param val    each thread's contribution
+ * @param smem   shared memory array of size blockDim.x (caller allocates)
+ * @return       total sum (valid only in thread 0)
+ */
+__device__ __forceinline__ float block_reduce_sum(
+    float val,
+    float *smem);
+
+/**
+ * Block-level max reduction.
+ */
+__device__ __forceinline__ float block_reduce_max(
+    float val,
+    float *smem);
+
+/**
+ * Block-level min reduction.
+ */
+__device__ __forceinline__ float block_reduce_min(
+    float val,
+    float *smem);
+
+/**
+ * Compute mean and variance across a thread block in a single pass
+ * (Welford's online algorithm).
+ * @param val     each thread's value
+ * @param smem    shared memory array (2 × blockDim.x floats)
+ * @param mean    [out] block mean (valid in thread 0)
+ * @param var     [out] block variance (valid in thread 0)
+ */
+__device__ __forceinline__ void block_welford_meanvar(
+    float  val,
+    float *smem,
+    float *mean,
+    float *var);
+
+/* ------------------------------------------------------------------------
+ * Warp-Level Sort — 线程束级排序 (L5: Algorithm)
+ * ------------------------------------------------------------------------
+ * Bitonic sort within a warp using shuffle instructions.
+ * Sorts 32 elements, one per warp lane, in O(log² n) steps.
+ * Fully data-parallel: no shared memory needed.
+ */
+
+/**
+ * Sort 32 floats across a warp in ascending order.
+ * Uses bitonic sort network with __shfl_xor_sync.
+ * @param val  value in each lane
+ * @return     sorted value (each lane gets its rank-ordered value)
+ */
+__device__ __forceinline__ float warp_sort_ascending(float val);
+
+/**
+ * Sort 32 ints across a warp in ascending order.
+ */
+__device__ __forceinline__ int warp_sort_ascending_int(int val);
+
+/**
+ * Find the k-th smallest element (order statistic) in a warp.
+ * Uses bitonic sort internally; k=0 is minimum, k=31 is maximum.
+ */
+__device__ __forceinline__ float warp_select_kth(float val, int k);
+
 #ifdef __cplusplus
 }
 #endif

@@ -3,6 +3,7 @@
 
 #include <stddef.h>
 #include <stdint.h>
+#include <pthread.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -66,9 +67,13 @@ typedef struct fj_worker {
 
 /* ── Thread pool ──────────────────────────────────────────────────────── */
 typedef struct fj_thread_pool {
-    int          num_workers;
-    fj_worker_t  workers[FJ_MAX_WORKERS];
-    int          shutdown;
+    int           num_workers;
+    fj_worker_t   workers[FJ_MAX_WORKERS];
+    pthread_t     threads[FJ_MAX_WORKERS];
+    int volatile  shutdown;
+    int           threads_started;
+    int volatile  tasks_submitted;   /* total tasks submitted */
+    int volatile  tasks_completed;   /* total tasks completed */
 } fj_thread_pool_t;
 
 int  fj_pool_init(fj_thread_pool_t *pool, int num_workers);

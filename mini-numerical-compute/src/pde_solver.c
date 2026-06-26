@@ -180,6 +180,7 @@ static void prolong_2d(double* uc, double* uf, int nf) {
 
 static void mg_smooth(double* u, double* f, int n, double dx, double dy, int nu) {
     double h = dx;
+    (void)dy;
     for (int sweep = 0; sweep < nu; sweep++) {
         for (int i = 0; i < n; i++) {
             for (int j = 0; j < n; j++) {
@@ -251,7 +252,234 @@ void pde_poisson_3d(int nx, int ny, int nz,
                     PDEBoundary bc_type,
                     int max_iter, double tol,
                     const char* method) {
-    (void)nx; (void)ny; (void)nz; (void)dx; (void)dy; (void)dz;
-    (void)f; (void)u; (void)bc_type; (void)max_iter; (void)tol;
-    (void)method;
+    (void)bc_type;
+    /* 3D Poisson solver via 7-point stencil Jacobi iteration */
+    double idx2 = 1.0/(dx*dx), idy2 = 1.0/(dy*dy), idz2 = 1.0/(dz*dz);
+    double denom = 2.0*(idx2 + idy2 + idz2);
+    double* u_old = (double*)malloc(nx*ny*nz * sizeof(double));
+
+    for (int iter = 0; iter < max_iter; iter++) {
+        memcpy(u_old, u, nx*ny*nz * sizeof(double));
+        double max_diff = 0.0;
+
+        for (int k = 0; k < nz; k++) {
+            for (int j = 0; j < ny; j++) {
+                for (int i = 0; i < nx; i++) {
+                    int idx = IDX3(i,j,k,nx,ny);
+                    double ul = (i>0)    ? u_old[IDX3(i-1,j,k,nx,ny)] : 0;
+                    double ur = (i<nx-1) ? u_old[IDX3(i+1,j,k,nx,ny)] : 0;
+                    double ud = (j>0)    ? u_old[IDX3(i,j-1,k,nx,ny)] : 0;
+                    double uu = (j<ny-1) ? u_old[IDX3(i,j+1,k,nx,ny)] : 0;
+                    double ub = (k>0)    ? u_old[IDX3(i,j,k-1,nx,ny)] : 0;
+                    double uf = (k<nz-1) ? u_old[IDX3(i,j,k+1,nx,ny)] : 0;
+
+                    double val = (ul+ur)*idx2 + (ud+uu)*idy2 + (ub+uf)*idz2 - f[idx];
+                    val /= denom;
+                    double diff = fabs(val - u_old[idx]);
+                    if (diff > max_diff) max_diff = diff;
+                    u[idx] = val;
+                }
+            }
+        }
+        if (strcmp(method, "jacobi3d") == 0) {} /* already Jacobi */
+        if (max_diff < tol) break;
+    }
+    free(u_old);
+    apply_dirichlet_2d(u, nx, ny, 0); /* boundary clamp */
+    /* 3D boundaries: zero out faces */
+    for (int k = 0; k < nz; k++) {
+        for (int i = 0; i < nx; i++) {
+            u[IDX3(i,0,k,nx,ny)] = u[IDX3(i,ny-1,k,nx,ny)] = 0;
+        }
+        for (int j = 0; j < ny; j++) {
+            u[IDX3(0,j,k,nx,ny)] = u[IDX3(nx-1,j,k,nx,ny)] = 0;
+        }
+    }
+    for (int i = 0; i < nx; i++)
+        for (int j = 0; j < ny; j++)
+            u[IDX3(i,j,0,nx,ny)] = u[IDX3(i,j,nz-1,nx,ny)] = 0;
+}
+
+/* =========================================================================
+ *  L6: Heat Equation — u_t = alpha * nabla^2 u
+ *
+ *  Explicit (Forward Euler + central difference):
+ *    u^{n+1}_i = u^n_i + alpha*dt/dx^2*(u^n_{i+1} - 2*u^n_i + u^n_{i-1})
+ *
+ *  CFL stability condition: alpha*dt/dx^2 <= 0.5 (1D), <= 0.25 (2D).
+ *  Violating CFL causes exponential blowup — a canonical numerical
+ *  instability (von Neumann analysis, L4).
+ *
+ *  Implicit Crank-Nicolson (1D):
+ *    (I - 0.5*alpha*dt/dx^2*D2) * u^{n+1} = (I + 0.5*alpha*dt/dx^2*D2) * u^n
+ *  Unconditionally stable, O(dt^2 + dx^2), solved via tridiagonal Thomas.
+ * ========================================================================= */
+
+/**
+ * 1D Heat equation, explicit FTCS (Forward-Time Centered-Space).
+ *   u[0..nx-1]: initial condition (in/out).  n_steps time steps.
+ *   Dirichlet BC: u(0)=u(L)=0.
+ */
+void heat_1d_explicit(double* u, int nx, double dx, double alpha,
+                       double dt, int n_steps) {
+    if (nx < 3) return;
+    double r = alpha * dt / (dx * dx);
+    double* u_old = (double*)malloc(nx * sizeof(double));
+
+    for (int step = 0; step < n_steps; step++) {
+        memcpy(u_old, u, nx * sizeof(double));
+        for (int i = 1; i < nx-1; i++)
+            u[i] = u_old[i] + r * (u_old[i-1] - 2.0*u_old[i] + u_old[i+1]);
+        u[0] = u[nx-1] = 0.0;  /* Dirichlet BC */
+    }
+    free(u_old);
+}
+
+/**
+ * 1D Heat equation, Crank-Nicolson (unconditionally stable).
+ *   Tridiagonal system solved with Thomas algorithm.
+ */
+void heat_1d_crank_nicolson(double* u, int nx, double dx, double alpha,
+                              double dt, int n_steps) {
+    if (nx < 3) return;
+    double r = 0.5 * alpha * dt / (dx * dx);
+    double* a = (double*)malloc(nx * sizeof(double));
+    double* b = (double*)malloc(nx * sizeof(double));
+    double* c = (double*)malloc(nx * sizeof(double));
+    double* d = (double*)malloc(nx * sizeof(double));
+
+    for (int step = 0; step < n_steps; step++) {
+        /* Build tridiagonal: a[i]*u[i-1] + b[i]*u[i] + c[i]*u[i+1] = d[i] */
+        for (int i = 0; i < nx; i++) {
+            if (i == 0 || i == nx-1) {
+                a[i] = 0; b[i] = 1; c[i] = 0; d[i] = 0;
+            } else {
+                a[i] = -r;
+                b[i] = 1.0 + 2.0*r;
+                c[i] = -r;
+                d[i] = u[i] + r*(u[i-1] - 2.0*u[i] + u[i+1]);
+            }
+        }
+        /* Thomas sweep */
+        for (int i = 1; i < nx; i++) {
+            double w = a[i] / (b[i-1] + 1e-16);
+            b[i] -= w * c[i-1];
+            d[i] -= w * d[i-1];
+        }
+        u[nx-1] = d[nx-1] / (b[nx-1] + 1e-16);
+        for (int i = nx-2; i >= 0; i--)
+            u[i] = (d[i] - c[i] * u[i+1]) / (b[i] + 1e-16);
+    }
+    free(a); free(b); free(c); free(d);
+}
+
+/* =========================================================================
+ *  L6: 1D Wave Equation — u_tt = c^2 * u_xx
+ *
+ *  Explicit centered difference (second order):
+ *    u^{n+1}_i = 2*u^n_i - u^{n-1}_i + (c*dt/dx)^2*(u^n_{i+1} - 2*u^n_i + u^n_{i-1})
+ *
+ *  CFL: c*dt/dx <= 1 (Courant-Friedrichs-Lewy, 1928).
+ *
+ *  Canonical problem (L6): vibrating string, d'Alembert solution
+ *  u(x,t) = f(x-ct) + g(x+ct) for verification.
+ * ========================================================================= */
+
+void wave_1d_explicit(double* u, double* u_prev, int nx, double dx,
+                       double c, double dt, int n_steps) {
+    if (nx < 3) return;
+    double r2 = (c * dt / dx); r2 *= r2;
+    double* u_next = (double*)malloc(nx * sizeof(double));
+
+    for (int step = 0; step < n_steps; step++) {
+        for (int i = 1; i < nx-1; i++)
+            u_next[i] = 2.0*u[i] - u_prev[i] +
+                        r2 * (u[i-1] - 2.0*u[i] + u[i+1]);
+        u_next[0] = u_next[nx-1] = 0.0;
+
+        memcpy(u_prev, u, nx * sizeof(double));
+        memcpy(u, u_next, nx * sizeof(double));
+    }
+    free(u_next);
+}
+
+/* =========================================================================
+ *  L5: Alternating Direction Implicit (ADI) for 2D diffusion
+ *
+ *  Splits 2D operator: (I - 0.5*dt*D_xx)(I - 0.5*dt*D_yy) u^{n+1}
+ *    = (I + 0.5*dt*D_xx)(I + 0.5*dt*D_yy) u^n
+ *
+ *  Each half-step solves tridiagonal system along one direction.
+ *  Unconditionally stable for diffusion equation.
+ *
+ *  Reference: Peaceman & Rachford (1955), Douglas & Gunn (1964).
+ * ========================================================================= */
+
+void adi_2d_diffusion(double* u, int nx, int ny, double dx, double dy,
+                       double alpha, double dt, int n_steps) {
+    if (nx < 3 || ny < 3) return;
+    double rx = alpha * dt / (2.0 * dx * dx);
+    double ry = alpha * dt / (2.0 * dy * dy);
+
+    double* u_mid = (double*)malloc(nx * ny * sizeof(double));
+
+    for (int step = 0; step < n_steps; step++) {
+        /* Step 1: x-direction (solve rowwise tridiagonal) */
+        for (int j = 0; j < ny; j++) {
+            double* ai = (double*)malloc(nx * sizeof(double));
+            double* bi = (double*)malloc(nx * sizeof(double));
+            double* ci = (double*)malloc(nx * sizeof(double));
+            double* di = (double*)malloc(nx * sizeof(double));
+
+            for (int i = 0; i < nx; i++) {
+                if (i == 0 || i == nx-1) {
+                    ai[i] = 0; bi[i] = 1; ci[i] = 0; di[i] = 0;
+                } else {
+                    ai[i] = -rx; bi[i] = 1.0 + 2.0*rx; ci[i] = -rx;
+                    double uy = 0;
+                    if (j > 0)    uy += ry * u[IDX2(j-1,i,nx)];
+                    if (j < ny-1) uy += ry * u[IDX2(j+1,i,nx)];
+                    di[i] = u[IDX2(j,i,nx)] + uy - 2.0*ry*u[IDX2(j,i,nx)];
+                }
+            }
+            /* Thomas */
+            for (int i = 1; i < nx; i++) {
+                double w = ai[i] / (bi[i-1] + 1e-16);
+                bi[i] -= w * ci[i-1]; di[i] -= w * di[i-1];
+            }
+            u_mid[IDX2(j,nx-1,nx)] = di[nx-1] / (bi[nx-1] + 1e-16);
+            for (int i = nx-2; i >= 0; i--)
+                u_mid[IDX2(j,i,nx)] = (di[i] - ci[i]*u_mid[IDX2(j,i+1,nx)]) / (bi[i] + 1e-16);
+            free(ai); free(bi); free(ci); free(di);
+        }
+
+        /* Step 2: y-direction (solve columnwise tridiagonal) */
+        for (int i = 1; i < nx-1; i++) {
+            double* aj = (double*)malloc(ny * sizeof(double));
+            double* bj = (double*)malloc(ny * sizeof(double));
+            double* cj = (double*)malloc(ny * sizeof(double));
+            double* dj = (double*)malloc(ny * sizeof(double));
+
+            for (int j = 0; j < ny; j++) {
+                if (j == 0 || j == ny-1) {
+                    aj[j] = 0; bj[j] = 1; cj[j] = 0; dj[j] = 0;
+                } else {
+                    aj[j] = -ry; bj[j] = 1.0 + 2.0*ry; cj[j] = -ry;
+                    double ux = 0;
+                    if (i > 0)    ux += rx * u_mid[IDX2(j,i-1,nx)];
+                    if (i < nx-1) ux += rx * u_mid[IDX2(j,i+1,nx)];
+                    dj[j] = u_mid[IDX2(j,i,nx)] + ux - 2.0*rx*u_mid[IDX2(j,i,nx)];
+                }
+            }
+            for (int j = 1; j < ny; j++) {
+                double w = aj[j] / (bj[j-1] + 1e-16);
+                bj[j] -= w * cj[j-1]; dj[j] -= w * dj[j-1];
+            }
+            u[IDX2(ny-1,i,nx)] = dj[ny-1] / (bj[ny-1] + 1e-16);
+            for (int j = ny-2; j >= 0; j--)
+                u[IDX2(j,i,nx)] = (dj[j] - cj[j]*u[IDX2(j+1,i,nx)]) / (bj[j] + 1e-16);
+            free(aj); free(bj); free(cj); free(dj);
+        }
+    }
+    free(u_mid);
 }

@@ -131,7 +131,10 @@ double amdahl_speedup(double parallel_fraction, int num_proc)
     return 1.0 / ((1.0 - parallel_fraction) + parallel_fraction / (double)num_proc);
 }
 
-/* ── Gustafson speedup ───────────────────────────────────────────────── */
+/* ── Gustafson speedup ─────────────────────────────────────────────────
+ * S(n) = n - alpha*(n-1) where alpha = serial fraction = 1-p
+ *      = n - (1-p)*(n-1) = 1 + p*(n-1)
+ * Reference: Gustafson (1988), "Reevaluating Amdahl's Law", CACM 31(5). */
 double gustafson_speedup(double parallel_fraction, int num_proc)
 {
     double n = (double)num_proc;
@@ -139,7 +142,8 @@ double gustafson_speedup(double parallel_fraction, int num_proc)
     if (parallel_fraction < 0.0) parallel_fraction = 0.0;
     if (parallel_fraction > 1.0) parallel_fraction = 1.0;
 
-    return n - parallel_fraction * (n - 1.0);
+    /* S = n - (1-p)*(n-1) = 1 + p*(n-1) */
+    return 1.0 + parallel_fraction * (n - 1.0);
 }
 
 /* ── Task graph: add edge parent → child ─────────────────────────────── */

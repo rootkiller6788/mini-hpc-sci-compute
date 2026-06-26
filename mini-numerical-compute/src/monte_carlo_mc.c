@@ -3,6 +3,10 @@
 #include <stdlib.h>
 #include <string.h>
 
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
 #define MT_N 624
 #define MT_M 397
 #define MT_MATRIX_A 0x9908b0dfUL
@@ -212,4 +216,167 @@ double mc_error_estimate(const double* samples, int n, double* mean_out) {
     for (int i = 0; i < n; i++) { double d = samples[i] - mean; var += d*d; }
     var /= (n - 1 > 0) ? (n - 1) : 1;
     return sqrt(var / n);
+}
+
+/* =========================================================================
+ *  L5: Gibbs Sampling (component-wise MCMC)
+ *
+ *  For multivariate target pi(x_1,...,x_d), sample each component
+ *  from its full conditional pi(x_i | x_{-i}).  No rejection needed
+ *  (acceptance rate = 1).
+ *
+ *  Algorithm (Geman & Geman, 1984):
+ *    For k=1..d: x_k^{(t+1)} ~ pi(x_k | x_1^{(t+1)},...,x_{k-1}^{(t+1)},
+ *                                            x_{k+1}^{(t)},...,x_d^{(t)})
+ *
+ *  Converges to target under positivity (Hammersley-Clifford theorem).
+ *  Used extensively in Bayesian inference (BUGS, JAGS, Stan).
+ * ========================================================================= */
+
+void mc_gibbs_sampler(
+    void (*sample_conditional)(int comp, const double* x, double* xnew,
+                                unsigned int* seed),
+    int dim, double* x, int burn_in, int n_samples,
+    double** samples, unsigned int* seed) {
+    for (int iter = 0; iter < burn_in + n_samples; iter++) {
+        for (int d = 0; d < dim; d++) {
+            double xnew;
+            sample_conditional(d, x, &xnew, seed);
+            x[d] = xnew;
+        }
+        if (iter >= burn_in && samples) {
+            for (int d = 0; d < dim; d++)
+                samples[iter - burn_in][d] = x[d];
+        }
+    }
+}
+
+/* =========================================================================
+ *  L8: Antithetic Variates (variance reduction)
+ *
+ *  For estimator I^ = (1/n) sum f(U_i): use pairs (U_i, 1-U_i).
+ *  If f is monotone, Cov(f(U), f(1-U)) < 0, so variance is reduced.
+ *
+ *  I^_antithetic = (1/n) sum_{i=1}^{n/2} [ f(U_i) + f(1-U_i) ]
+ *
+ *  Theorem: Var(I^_ant) = (1/2n)[Var(f(U)) + Cov(f(U),f(1-U))].
+ *  If Cov < 0, variance is reduced by up to 50%.
+ * ========================================================================= */
+
+double mc_antithetic_1d(double (*f)(double), double a, double b,
+                         int n_pairs, unsigned int* seed) {
+    double vol = (b - a);
+    double sum = 0.0;
+    for (int i = 0; i < n_pairs; i++) {
+        double u = rng_lcg_uniform(seed);
+        double x1 = a + u * vol;
+        double x2 = a + (1.0 - u) * vol;
+        sum += f(x1) + f(x2);
+    }
+    return vol * sum / (2.0 * n_pairs);
+}
+
+/* =========================================================================
+ *  L8: Control Variates (variance reduction, Rubinstein 1981)
+ *
+ *  I^_cv = (1/n) sum [f(U_i) - c*(g(U_i) - mu_g)]
+ *  where E[g(U)] = mu_g is known analytically.
+ *
+ *  Optimal c* = Cov(f,g)/Var(g).  Variance reduction factor:
+ *    Var(I^_cv) / Var(I^_mc) = 1 - Corr(f,g)^2
+ *
+ *  Good control g: easy integral, highly correlated with f.
+ * ========================================================================= */
+
+double mc_control_variate_1d(double (*f)(double),
+                              double (*g)(double), double mu_g,
+                              double a, double b, int n, unsigned int* seed) {
+    double vol = (b - a);
+    double* f_vals = (double*)malloc(n * sizeof(double));
+    double* g_vals = (double*)malloc(n * sizeof(double));
+    double sum_f = 0.0, sum_g = 0.0, sum_fg = 0.0, sum_gg = 0.0;
+
+    for (int i = 0; i < n; i++) {
+        double x = a + rng_lcg_uniform(seed) * vol;
+        f_vals[i] = f(x);
+        g_vals[i] = g(x);
+        sum_f += f_vals[i];
+        sum_g += g_vals[i];
+    }
+    double mean_f = sum_f / n;
+    double mean_g = sum_g / n;
+
+    for (int i = 0; i < n; i++) {
+        double df = f_vals[i] - mean_f;
+        double dg = g_vals[i] - mean_g;
+        sum_fg += df * dg;
+        sum_gg += dg * dg;
+    }
+    double cov_fg = sum_fg / (n - 1);
+    double var_g  = sum_gg / (n - 1);
+    double c_star = (var_g > 1e-16) ? cov_fg / var_g : 0.0;
+
+    free(f_vals); free(g_vals);
+    return vol * (mean_f - c_star * (mean_g - mu_g));
+}
+
+/* =========================================================================
+ *  L8: Randomized Quasi-Monte Carlo (RQMC)
+ *
+ *  Randomly shift (Cranley-Patterson rotation) low-discrepancy
+ *  sequences to get unbiased estimates with convergence O(n^{-1+eps})
+ *  vs O(n^{-1/2}) for plain MC.
+ *
+ *  I^_RQMC = (1/m) sum_{i=1}^m (1/n) sum_{j=1}^n f(a + (b-a)*((s_j + delta_i) mod 1))
+ *  where s_j are Sobol points and delta_i ~ U[0,1]^d.
+ *
+ *  Theorem (Owen, 1997): Randomized Sobol nets have RMSE O(n^{-3/2} log^{d-1} n).
+ * ========================================================================= */
+
+double mc_randomized_qmc_1d(double (*f)(double), double a, double b,
+                             int n, int m_shifts, unsigned int* seed) {
+    double vol = (b - a);
+    double total = 0.0;
+
+    for (int shift = 0; shift < m_shifts; shift++) {
+        double delta = rng_lcg_uniform(seed);  /* Cranley-Patterson shift */
+        double sum = 0.0;
+        for (int i = 0; i < n; i++) {
+            double sobol_pt = qmc_sobol((unsigned long long)i, 0);
+            double x = a + fmod(sobol_pt + delta, 1.0) * vol;
+            sum += f(x);
+        }
+        total += sum / n;
+    }
+    return vol * total / m_shifts;
+}
+
+/* =========================================================================
+ *  L7: Monte Carlo Option Pricing (Black-Scholes)
+ *
+ *  European call: C = e^{-rT} E[max(S_T - K, 0)]
+ *  S_T = S_0 * exp((r - sigma^2/2)*T + sigma*sqrt(T)*Z),  Z ~ N(0,1)
+ *
+ *  Box-Muller transform: Z = sqrt(-2*ln U_1) * cos(2*pi*U_2)
+ *  for U_1, U_2 ~ U[0,1] independent.
+ *
+ *  Application of MC to quantitative finance (L7).
+ * ========================================================================= */
+
+double mc_european_call_price(double S0, double K, double r, double sigma,
+                               double T, int n_paths, unsigned int* seed) {
+    double sum = 0.0;
+    double drift = (r - 0.5*sigma*sigma) * T;
+    double vol   = sigma * sqrt(T);
+
+    for (int i = 0; i < n_paths; i++) {
+        /* Box-Muller */
+        double u1 = rng_lcg_uniform(seed);
+        double u2 = rng_lcg_uniform(seed);
+        double z = sqrt(-2.0 * log(u1 + 1e-16)) * cos(2.0 * M_PI * u2);
+        double ST = S0 * exp(drift + vol * z);
+        double payoff = (ST > K) ? (ST - K) : 0.0;
+        sum += payoff;
+    }
+    return exp(-r * T) * sum / n_paths;
 }

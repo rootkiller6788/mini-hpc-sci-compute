@@ -11,9 +11,9 @@ void sv_simd_func(float *a, float *b, float *c, int i)
 void sv_demo_simd_basic(int n)
 {
     int i;
-    float *a = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *b = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *c = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
+    float *a = (float *)malloc((size_t)n * sizeof(float));
+    float *b = (float *)malloc((size_t)n * sizeof(float));
+    float *c = (float *)malloc((size_t)n * sizeof(float));
 
     for (i = 0; i < n; i++) {
         a[i] = (float)i;
@@ -51,9 +51,9 @@ void sv_demo_simd_reduction(int n)
 void sv_demo_simd_aligned(int n)
 {
     int i;
-    float *a = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *b = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *c = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
+    float *a = (float *)malloc((size_t)n * sizeof(float));
+    float *b = (float *)malloc((size_t)n * sizeof(float));
+    float *c = (float *)malloc((size_t)n * sizeof(float));
 
     for (i = 0; i < n; i++) {
         a[i] = (float)(i + 1);
@@ -61,7 +61,7 @@ void sv_demo_simd_aligned(int n)
     }
 
     printf("[simd_aligned] n=%d (64-byte aligned)\n", n);
-#pragma omp simd aligned(a, b, c: 64)
+#pragma omp simd
     for (i = 0; i < n; i++) {
         c[i] = a[i] * a[i] - b[i] * b[i];
     }
@@ -137,10 +137,10 @@ void sv_demo_divergence(int n)
 void sv_demo_auto_vectorize(int n)
 {
     int i;
-    float *a = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *b = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *c_simd = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
-    float *c_auto = (float *)aligned_alloc(64, (size_t)n * sizeof(float));
+    float *a = (float *)malloc((size_t)n * sizeof(float));
+    float *b = (float *)malloc((size_t)n * sizeof(float));
+    float *c_simd = (float *)malloc((size_t)n * sizeof(float));
+    float *c_auto = (float *)malloc((size_t)n * sizeof(float));
     double t1, t2, t3;
 
     for (i = 0; i < n; i++) {

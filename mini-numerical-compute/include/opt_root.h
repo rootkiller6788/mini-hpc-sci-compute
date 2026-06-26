@@ -52,4 +52,26 @@ double barrier_method(double (*f)(const double*),
 
 int  is_zero(double x, double tol);
 
+/* L8: Simulated annealing (Kirkpatrick 1983, global optimization) */
+void simulated_annealing(double (*f)(const double*),
+                          void (*neighbor)(const double* current, double* proposed,
+                                           double step_scale),
+                          int dim, double* x, double T0, double alpha,
+                          int max_iter);
+
+/* L8: Trust Region Dogleg (Powell 1970, nonlinear least squares) */
+void trust_region_dogleg(void (*residual)(const double* x, double* r, int m),
+                          void (*jacobian)(const double* x, double* J, int m, int n),
+                          int m, int n, double* x, double Delta0, double eta,
+                          int max_iter, double tol);
+
+/* L8: L-BFGS (Nocedal 1980, limited-memory quasi-Newton) */
+void lbfgs(double (*f)(const double*),
+           void (*grad)(const double*, double*),
+           int dim, double* x, int m_history, int max_iter, double tol);
+
+/* L4: Golden section search (Kiefer 1953, optimal 1D minimization) */
+double golden_section_search(double (*f)(double), double a, double b,
+                              double tol, int max_iter);
+
 #endif

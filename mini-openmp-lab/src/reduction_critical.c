@@ -87,24 +87,31 @@ void rc_demo_atomic_cas(int n, int nthreads)
 #pragma omp parallel for
     for (i = 0; i < n; i++) {
         int local = i;
-        int old;
-        do {
+        int done = 0;
+        while (!done) {
+            int old;
+            /* Read current max atomically */
 #pragma omp atomic read
             old = max_val;
-            if (local <= old)
-                break;
-        } while (
-#pragma omp atomic capture
-            { int found = (max_val == old);
-              if (found) max_val = local; found; }
-        );
+            if (local <= old) {
+                done = 1;
+            } else {
+                /* Attempt CAS: if max_val still equals old, update it */
+#pragma omp critical
+                {
+                    if (max_val == old) {
+                        max_val = local;
+                        done = 1;
+                    }
+                }
+            }
+        }
     }
     printf("[atomic_cas] max_val=%d (expect %d)\n", max_val, n - 1);
 }
 
 void rc_demo_master_single(void)
 {
-    int i;
     printf("[master_single]\n");
 #pragma omp parallel
     {

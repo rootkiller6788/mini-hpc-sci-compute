@@ -1,6 +1,10 @@
+#include <stdlib.h>
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
 #include <stdio.h>
 #include <math.h>
-#include "./fft_core.h"
+#include "fft_core.h"
 
 int main(void) {
     printf("=== FFT Core Examples ===\n\n");
@@ -57,7 +61,7 @@ int main(void) {
     free(sig); free(kern); free(conv);
 
     printf("4. Spectral derivative: sin(x) -> cos(x)\n");
-    n = 64;
+    int n = 64;
     double L = 2 * M_PI;
     double dx = L / n;
     double* f = (double*)malloc(n * sizeof(double));

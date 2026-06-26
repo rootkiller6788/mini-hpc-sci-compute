@@ -26,4 +26,20 @@ double* fft_spectral_derivative_2d(double* f, int n, double Lx, double Ly,
 
 int next_pow2(int n);
 
+/* L5: Goertzel algorithm — single-bin DFT magnitude (DTMF detection) */
+double goertzel_magnitude_squared(const double* x, int n, int k);
+int    goertzel_dtmf_decode(const double* x, int n, double fs);
+
+/* L8: DCT-II (forward) and DCT-III (inverse) */
+void dct_ii(double* x, int n);
+void dct_iii(double* x, int n);
+
+/* L8: Real-to-complex packed FFT (memory-efficient) */
+void fft_real_packed(const double* x, int n, double* packed_out);
+
+/* L7: Spectrogram (STFT magnitude squared) */
+double** fft_spectrogram(const double* signal, int sig_len,
+                          int frame_size, int hop_size, int* n_frames);
+void fft_spectrogram_free(double** spec, int n_frames);
+
 #endif

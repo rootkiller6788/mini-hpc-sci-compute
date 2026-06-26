@@ -44,4 +44,19 @@ void apply_periodic_2d (double* u, int nx, int ny);
 
 double pde_residual_2d(double* u, double* f, int nx, int ny,
                        double dx, double dy);
+
+/* L6: 1D Heat equation (explicit FTCS + implicit Crank-Nicolson) */
+void heat_1d_explicit(double* u, int nx, double dx, double alpha,
+                       double dt, int n_steps);
+void heat_1d_crank_nicolson(double* u, int nx, double dx, double alpha,
+                              double dt, int n_steps);
+
+/* L6: 1D Wave equation (explicit centered difference) */
+void wave_1d_explicit(double* u, double* u_prev, int nx, double dx,
+                       double c, double dt, int n_steps);
+
+/* L5: ADI method for 2D diffusion (Peaceman-Rachford) */
+void adi_2d_diffusion(double* u, int nx, int ny, double dx, double dy,
+                       double alpha, double dt, int n_steps);
+
 #endif

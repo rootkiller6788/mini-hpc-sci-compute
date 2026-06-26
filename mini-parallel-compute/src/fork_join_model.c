@@ -98,6 +98,7 @@ static void *worker_loop(void *arg)
         if (got_work) {
             task.func(task.arg);
             me->tasks_executed++;
+            __sync_fetch_and_add(&pool->tasks_completed, 1);
         } else {
             /* yield CPU to avoid busy-waiting */
             struct timespec ts = {0, 100000}; /* 100 us */
@@ -119,6 +120,8 @@ int fj_pool_init(fj_thread_pool_t *pool, int num_workers)
     memset(pool, 0, sizeof(*pool));
     pool->num_workers = num_workers;
     pool->shutdown = 0;
+    pool->tasks_submitted = 0;
+    pool->tasks_completed = 0;
     g_active_pool = pool;
 
     for (i = 0; i < num_workers; i++) {
@@ -133,27 +136,30 @@ int fj_pool_init(fj_thread_pool_t *pool, int num_workers)
     for (i = 0; i < num_workers; i++) {
         ctxs[i].pool      = pool;
         ctxs[i].worker_id = i;
-        pthread_create(&ctxs[i].thread, NULL, worker_loop, &ctxs[i]);
+        pthread_create(&pool->threads[i], NULL, worker_loop, &ctxs[i]);
+        pool->threads_started++;
     }
 
-    /* Detach threads — ctxs leaks but we only shutdown once */
-    for (i = 0; i < num_workers; i++) {
-        pthread_detach(ctxs[i].thread);
-    }
-    free(ctxs);
+    free(ctxs);  /* workers don't need ctxs after startup */
 
     return 0;
 }
 
 void fj_pool_shutdown(fj_thread_pool_t *pool)
 {
+    int i;
     pool->shutdown = 1;
     /* Give workers time to notice shutdown flag */
     {
-        struct timespec ts = {0, 50000000}; /* 50 ms */
+        struct timespec ts = {0, 100000000}; /* 100 ms */
         nanosleep(&ts, NULL);
     }
     g_active_pool = NULL;
+    /* Join all worker threads to ensure clean shutdown */
+    for (i = 0; i < pool->threads_started; i++) {
+        pthread_join(pool->threads[i], NULL);
+    }
+    pool->threads_started = 0;
 }
 
 int fj_pool_submit(fj_thread_pool_t *pool, fj_work_fn func, void *arg)
@@ -163,6 +169,8 @@ int fj_pool_submit(fj_thread_pool_t *pool, fj_work_fn func, void *arg)
 
     task.func = func;
     task.arg  = arg;
+
+    __sync_fetch_and_add(&pool->tasks_submitted, 1);
 
     /* simple round-robin distribution */
     {
@@ -184,18 +192,14 @@ int fj_pool_fork_join(fj_thread_pool_t *pool,
         if (ret != 0) return -1;
     }
 
-    /* Wait until all workers are idle (simple spin-wait) */
+    /* Wait until all submitted tasks are completed */
     {
-        int max_wait = 1000; /* iterations */
+        int max_wait = 2000;
         int wait_count = 0;
         while (wait_count < max_wait) {
-            int total_size = 0;
-            for (i = 0; i < pool->num_workers; i++) {
-                total_size += fj_deque_size(&pool->workers[i].deque);
-            }
-            if (total_size == 0) break;
+            if (pool->tasks_completed >= pool->tasks_submitted) break;
             {
-                struct timespec ts = {0, 1000000}; /* 1 ms */
+                struct timespec ts = {0, 500000}; /* 0.5 ms */
                 nanosleep(&ts, NULL);
             }
             wait_count++;

@@ -45,7 +45,6 @@ roofline_bound_t roofline_classify(const roofline_model_t *model,
     double ridge = roofline_ridge_point(model);
     double mem_limit = model->spec.peak_bandwidth_gbs * ai;
     double comp_limit = model->spec.peak_gflops;
-    double attainable = mem_limit < comp_limit ? mem_limit : comp_limit;
 
     if (attained_gflops <= 0.0) {
         return (ai >= ridge) ? ROOFLINE_BOUND_COMPUTE : ROOFLINE_BOUND_MEMORY;

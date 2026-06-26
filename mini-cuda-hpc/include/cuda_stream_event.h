@@ -159,6 +159,112 @@ cudaError_t overlap_vec_add(
  */
 cudaError_t stream_event_device_info(int device);
 
+/* ------------------------------------------------------------------------
+ * Stream Callback — 流回调 (L3: Engineering)
+ * ------------------------------------------------------------------------
+ * cudaStreamAddCallback: register a host function to be called after
+ * all preceding operations in the stream complete.
+ *
+ * Restrictions on callback:
+ *   - Cannot call CUDA API (except cudaEventRecord, cudaStreamQuery)
+ *   - Must not block (can cause deadlock)
+ *   - Only one callback can execute at a time per device
+ */
+
+/**
+ * Callback type: function executing on host when stream reaches it.
+ * @param stream  stream that reached the callback
+ * @param status  cudaSuccess or error
+ * @param user_data user-provided data pointer
+ */
+typedef void (*StreamCallback)(cudaStream_t stream, cudaError_t status, void *user_data);
+
+/**
+ * Add a host callback to a stream.
+ * The callback fires after all preceding work in the stream completes.
+ */
+cudaError_t stream_add_callback(
+    cudaStream_t   stream,
+    StreamCallback callback,
+    void          *user_data);
+
+/* ------------------------------------------------------------------------
+ * Stream Priority — 流优先级 (L8: Advanced)
+ * ------------------------------------------------------------------------
+ * Higher priority streams may execute ahead of lower priority streams.
+ * Priority range: [greatest_priority, least_priority] where lower = higher prio.
+ * Only applies to compute kernels, not memory copies.
+ */
+
+/**
+ * Create a stream with a specific priority.
+ * @param stream   [out]
+ * @param priority integer priority (lower = higher priority)
+ * @param flags    cudaStreamDefault or cudaStreamNonBlocking
+ */
+cudaError_t stream_create_with_priority(
+    cudaStream_t *stream,
+    int           priority,
+    unsigned int  flags);
+
+/**
+ * Query the priority range for the current device.
+ * @param least    [out] highest numerical value (lowest priority)
+ * @param greatest [out] lowest numerical value (highest priority)
+ */
+cudaError_t stream_priority_range(int *least, int *greatest);
+
+/* ------------------------------------------------------------------------
+ * Batch Event Operations — 批量事件 (L8: Optimization)
+ * ------------------------------------------------------------------------
+ * Using multiple events for dependency chain management in complex
+ * multi-stream pipelines.
+ */
+
+/**
+ * Event dependency chain: a list of events that enforce ordering
+ * across streams for N-way pipeline stages.
+ */
+typedef struct {
+    cudaEvent_t *events;
+    int          num_events;
+    int          stages;  /* number of pipeline stages */
+} EventChain;
+
+/**
+ * Create an event chain for pipeline dependency management.
+ * @param stages  number of pipeline stages (e.g., H2D, kernel, D2H)
+ */
+cudaError_t event_chain_create(EventChain *chain, int stages);
+
+/**
+ * Record event `stage` from `stages` ago into the current stream.
+ * Used to set up cross-stream dependencies.
+ * @param chain      event chain
+ * @param stream     current stream
+ * @param stage_idx  which stage event to record
+ */
+cudaError_t event_chain_record(
+    EventChain   *chain,
+    cudaStream_t  stream,
+    int           stage_idx);
+
+/**
+ * Make current stream wait for the event recorded `stages` ago.
+ * @param chain      event chain
+ * @param stream     stream that will wait
+ * @param stage_idx  which past event to wait on
+ */
+cudaError_t event_chain_wait(
+    EventChain   *chain,
+    cudaStream_t  stream,
+    int           stage_idx);
+
+/**
+ * Destroy the event chain.
+ */
+void event_chain_destroy(EventChain *chain);
+
 #ifdef __cplusplus
 }
 #endif

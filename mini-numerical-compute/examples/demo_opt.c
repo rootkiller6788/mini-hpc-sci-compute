@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <math.h>
-#include "./opt_root.h"
+#include "opt_root.h"
 
 static double f_quad(double x) { return x*x - 4; }
 static double df_quad(double x) { return 2*x; }

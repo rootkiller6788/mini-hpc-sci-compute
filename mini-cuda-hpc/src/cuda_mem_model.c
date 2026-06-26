@@ -174,3 +174,272 @@ cleanup:
 
     return gbps;
 }
+
+/* ====================================================================
+ * 2D / 3D Memory Copy
+ * ==================================================================== */
+
+cudaError_t memcpy2d_pitched(
+    void          *dst,
+    size_t         dpitch,
+    const void    *src,
+    size_t         spitch,
+    size_t         width,
+    size_t         height,
+    cudaMemcpyKind kind)
+{
+    if (!dst || !src) return cudaErrorInvalidValue;
+    if (width > dpitch || width > spitch) return cudaErrorInvalidValue;
+
+    return cudaMemcpy2D(dst, dpitch, src, spitch, width, height, kind);
+}
+
+cudaError_t malloc2d_pitched(
+    void   **ptr,
+    size_t  *pitch,
+    size_t   width,
+    size_t   height)
+{
+    if (!ptr || !pitch) return cudaErrorInvalidValue;
+    if (width == 0 || height == 0) return cudaErrorInvalidValue;
+
+    return cudaMallocPitch(ptr, pitch, width, height);
+}
+
+cudaError_t memcpy3d_volume(const Copy3DParams *params)
+{
+    cudaMemcpy3DParms p;
+
+    if (!params) return cudaErrorInvalidValue;
+
+    memset(&p, 0, sizeof(p));
+
+    p.srcPtr.ptr      = (void*)params->src_ptr;
+    p.srcPtr.pitch     = params->spitch;
+    p.srcPtr.xsize     = params->width;
+    p.srcPtr.ysize     = params->height;
+
+    p.dstPtr.ptr      = params->dst_ptr;
+    p.dstPtr.pitch     = params->dpitch;
+    p.dstPtr.xsize     = params->width;
+    p.dstPtr.ysize     = params->height;
+
+    p.extent.width     = params->width;
+    p.extent.height    = params->height;
+    p.extent.depth     = params->depth;
+    p.kind             = params->kind;
+
+    (void)params->dspitch;
+    (void)params->sspitch;
+
+    return cudaMemcpy3D(&p);
+}
+
+/* ====================================================================
+ * Texture Memory
+ * ==================================================================== */
+
+cudaError_t texture1d_create_linear(
+    cudaTextureObject_t *tex,
+    float                *dev_ptr,
+    int                   count)
+{
+    cudaResourceDesc res_desc;
+    cudaTextureDesc  tex_desc;
+    cudaError_t      err;
+
+    if (!tex || !dev_ptr || count <= 0)
+        return cudaErrorInvalidValue;
+
+    memset(&res_desc, 0, sizeof(res_desc));
+    res_desc.resType = cudaResourceTypeLinear;
+    res_desc.res.linear.devPtr   = dev_ptr;
+    res_desc.res.linear.desc.f   = cudaChannelFormatKindFloat;
+    res_desc.res.linear.desc.x   = 32;  /* 32 bits per channel */
+    res_desc.res.linear.sizeInBytes = count * sizeof(float);
+
+    memset(&tex_desc, 0, sizeof(tex_desc));
+    tex_desc.addressMode[0] = cudaAddressModeClamp;
+    tex_desc.filterMode      = cudaFilterModeLinear;
+    tex_desc.readMode        = cudaReadModeElementType;
+    tex_desc.normalizedCoords = 0;
+
+    err = cudaCreateTextureObject(tex, &res_desc, &tex_desc, NULL);
+    return err;
+}
+
+cudaError_t texture2d_create_normalized(
+    cudaTextureObject_t *tex,
+    float                *dev_ptr,
+    int                   width,
+    int                   height,
+    size_t                pitch)
+{
+    cudaResourceDesc res_desc;
+    cudaTextureDesc  tex_desc;
+
+    if (!tex || !dev_ptr || width <= 0 || height <= 0)
+        return cudaErrorInvalidValue;
+
+    memset(&res_desc, 0, sizeof(res_desc));
+    res_desc.resType = cudaResourceTypePitch2D;
+    res_desc.res.pitch2D.devPtr = dev_ptr;
+    res_desc.res.pitch2D.desc.f = cudaChannelFormatKindFloat;
+    res_desc.res.pitch2D.desc.x = 32;
+    res_desc.res.pitch2D.width  = width;
+    res_desc.res.pitch2D.height = height;
+    res_desc.res.pitch2D.pitchInBytes = pitch;
+
+    memset(&tex_desc, 0, sizeof(tex_desc));
+    tex_desc.addressMode[0] = cudaAddressModeClamp;
+    tex_desc.addressMode[1] = cudaAddressModeClamp;
+    tex_desc.filterMode      = cudaFilterModeLinear;
+    tex_desc.readMode        = cudaReadModeElementType;
+    tex_desc.normalizedCoords = 1;
+
+    return cudaCreateTextureObject(tex, &res_desc, &tex_desc, NULL);
+}
+
+__device__ __forceinline__ float tex1d_fetch(
+    cudaTextureObject_t tex, float x)
+{
+    return tex1Dfetch<float>(tex, (int)(x));
+}
+
+__device__ __forceinline__ float tex2d_fetch(
+    cudaTextureObject_t tex, float x, float y)
+{
+    return tex2D<float>(tex, x, y);
+}
+
+cudaError_t texture_destroy(cudaTextureObject_t tex)
+{
+    if (tex == 0) return cudaErrorInvalidValue;
+    return cudaDestroyTextureObject(tex);
+}
+
+/* ====================================================================
+ * Memory Pool / Sub-Allocator
+ * ==================================================================== */
+
+cudaError_t mempool_create(GPUMemPool *pool, size_t pool_bytes)
+{
+    cudaError_t err;
+
+    if (!pool) return cudaErrorInvalidValue;
+
+    memset(pool, 0, sizeof(GPUMemPool));
+
+    if (pool_bytes == 0) {
+        size_t total, free;
+        err = cudaMemGetInfo(&free, &total);
+        if (err != cudaSuccess) return err;
+        pool_bytes = free * 3 / 4;  /* 75% of free memory */
+        if (pool_bytes == 0) pool_bytes = 1024 * 1024;
+    }
+
+    err = cudaMalloc(&pool->base, pool_bytes);
+    if (err != cudaSuccess) return err;
+
+    pool->total_bytes = pool_bytes;
+    pool->used_bytes  = 0;
+    pool->peak_bytes  = 0;
+    pool->num_allocations = 0;
+
+    return cudaSuccess;
+}
+
+cudaError_t mempool_alloc(GPUMemPool *pool, size_t bytes, void **ptr)
+{
+    size_t aligned;
+
+    if (!pool || !ptr || bytes == 0) return cudaErrorInvalidValue;
+
+    /* 256-byte alignment (CUDA requirement for coalesced access) */
+    aligned = (bytes + 255) & ~((size_t)255);
+
+    if (pool->used_bytes + aligned > pool->total_bytes)
+        return cudaErrorMemoryAllocation;
+
+    *ptr = (char*)pool->base + pool->used_bytes;
+    pool->used_bytes += aligned;
+    pool->num_allocations++;
+
+    if (pool->used_bytes > pool->peak_bytes)
+        pool->peak_bytes = pool->used_bytes;
+
+    return cudaSuccess;
+}
+
+cudaError_t mempool_reset(GPUMemPool *pool)
+{
+    if (!pool) return cudaErrorInvalidValue;
+
+    pool->used_bytes = 0;
+    pool->num_allocations = 0;
+
+    /* Optionally zero the pool */
+    /* cudaMemset(pool->base, 0, pool->total_bytes); */
+
+    return cudaSuccess;
+}
+
+cudaError_t mempool_destroy(GPUMemPool *pool)
+{
+    cudaError_t err;
+
+    if (!pool) return cudaErrorInvalidValue;
+
+    err = cudaFree(pool->base);
+    memset(pool, 0, sizeof(GPUMemPool));
+
+    return err;
+}
+
+void mempool_stats(const GPUMemPool *pool)
+{
+    if (!pool) return;
+
+    printf("[MemPool] total=%zu KB, used=%zu KB (%.1f%%), "
+           "peak=%zu KB, allocations=%d\n",
+           pool->total_bytes / 1024,
+           pool->used_bytes / 1024,
+           pool->total_bytes > 0 ?
+               100.0 * (double)pool->used_bytes / (double)pool->total_bytes
+               : 0.0,
+           pool->peak_bytes / 1024,
+           pool->num_allocations);
+}
+
+/* ====================================================================
+ * Memory Advice
+ * ==================================================================== */
+
+cudaError_t memadvice_set(
+    void   *ptr,
+    size_t  bytes,
+    int     advice,
+    int     device)
+{
+    cudaError_t err;
+    cudaMemAdvise advise_val;
+
+    if (!ptr || bytes == 0) return cudaErrorInvalidValue;
+
+    switch (advice) {
+        case 0:  /* ReadMostly */
+            advise_val = cudaMemAdviseSetReadMostly;
+            break;
+        case 1:  /* PreferredLocation */
+            advise_val = cudaMemAdviseSetPreferredLocation;
+            break;
+        case 2:  /* AccessedBy */
+            advise_val = cudaMemAdviseSetAccessedBy;
+            break;
+        default:
+            return cudaErrorInvalidValue;
+    }
+
+    err = cudaMemAdvise(ptr, bytes, advise_val, device);
+    return err;
+}

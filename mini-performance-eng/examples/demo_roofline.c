@@ -108,13 +108,13 @@ static double bench_unroll_dot_gflops(size_t n, int iters)
     return gflops;
 }
 
-#define ROOFLINE_BENCH_AI(flops_val, bytes_val, gflops_val) \
+#define ROOFLINE_BENCH_AI(name_str, flops_val, bytes_val, gflops_val) \
     do { \
         double ai = (double)(flops_val) / (double)(bytes_val); \
         roofline_kernel_t kernel; \
         roofline_analyze_kernel(&kernel, &model, ai, (gflops_val)); \
         printf("%-24s %-10.2f %-12.1f %-16s %s\n", \
-               name, ai, (gflops_val), roofline_bound_string(kernel.bound), \
+               name_str, ai, (gflops_val), roofline_bound_string(kernel.bound), \
                roofline_opt_strategy(kernel.bound)); \
     } while (0)
 
@@ -155,17 +155,17 @@ int main(void)
            "Kernel", "AI", "GFLOPS", "Bound", "Strategy");
 
     /* Memory-bound: low AI */
-    ROOFLINE_BENCH_AI(1, 100, 50.0);
-    ROOFLINE_BENCH_AI(1, 50, 200.0);
-    ROOFLINE_BENCH_AI(1, 20, 500.0);
+    ROOFLINE_BENCH_AI("Memory (AI=0.01)", 1, 100, 50.0);
+    ROOFLINE_BENCH_AI("Memory (AI=0.02)", 1, 50, 200.0);
+    ROOFLINE_BENCH_AI("Memory (AI=0.05)", 1, 20, 500.0);
 
     /* Near ridge */
-    ROOFLINE_BENCH_AI(1, 8, 10000.0);
-    ROOFLINE_BENCH_AI(1, 6, 15000.0);
+    ROOFLINE_BENCH_AI("Near Ridge #1", 1, 8, 10000.0);
+    ROOFLINE_BENCH_AI("Near Ridge #2", 1, 6, 15000.0);
 
     /* Compute-bound: high AI */
-    ROOFLINE_BENCH_AI(1, 1, 18000.0);
-    ROOFLINE_BENCH_AI(1, 1, 19500.0);
+    ROOFLINE_BENCH_AI("Compute (AI=1)", 1, 1, 18000.0);
+    ROOFLINE_BENCH_AI("Compute (peak)", 1, 1, 19500.0);
 
     /* --- SECTION 3: ISA Detection --- */
     printf("\n--- ISA & Vectorization ---\n\n");

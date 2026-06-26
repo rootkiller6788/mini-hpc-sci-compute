@@ -2,6 +2,7 @@
 #include "vectorization_opt.h"
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <time.h>
 
 static double rand_double(void)
@@ -71,15 +72,28 @@ int main(void)
         free(a); free(b); free(c);
     }
 
-    printf("\n=== Blocked vs Unblocked (N=512) ===\n");
-    int n = 512;
-    printf("  blocked_ikj(bs=64):    %.3f GFLOPS\n",
-           bench_gemm((void (*)(const double *, const double *, double *,
-                                int, int, int, int))gemm_blocked_ikj, n, 64));
-    printf("  blocked_auto(L1):      %.3f GFLOPS\n",
-           bench_gemm((void (*)(const double *, const double *, double *,
-                                int, int, int, int))gemm_blocked_auto,
-                      n, (int)tile_l1));
+    printf("\n=== Blocked vs Unblocked (N=256) ===\n");
+    {
+        int n = 256;
+        printf("  blocked_ikj(bs=64):    %.3f GFLOPS\n",
+               bench_gemm((void (*)(const double *, const double *, double *,
+                                    int, int, int, int))gemm_blocked_ikj, n, 64));
+        /* gemm_blocked_auto uses different signature; benchmark directly */
+        {
+            int size = n * n;
+            double *a = (double *)malloc(size * sizeof(double));
+            double *b = (double *)malloc(size * sizeof(double));
+            double *c = (double *)malloc(size * sizeof(double));
+            for (int i = 0; i < size; i++) { a[i] = rand_double(); b[i] = rand_double(); }
+            clock_t start = clock();
+            gemm_blocked_auto(a, b, c, n, n, n, &cache);
+            clock_t end = clock();
+            double elapsed = (double)(end - start) / CLOCKS_PER_SEC;
+            double flops = 2.0 * (double)n * (double)n * (double)n;
+            printf("  blocked_auto(L1):      %.3f GFLOPS\n", flops / (elapsed * 1e9));
+            free(a); free(b); free(c);
+        }
+    }
 
     printf("\n=== Cache-Oblivious (N=256, threshold=64) ===\n");
     {

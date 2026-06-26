@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <math.h>
-#include "./ode_solver.h"
+#include "ode_solver.h"
 
 static double f_exp(double t, double y) { return -y; }
 static double f_sin(double t, double y) { return cos(t); }

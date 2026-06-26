@@ -155,9 +155,9 @@ static void matrix_vector(int n)
     printf("  --- matrix-vector multiply (%dx%d) ---\n", n, n);
     double t;
     int i, j;
-    double *A = (double *)aligned_alloc(64, (size_t)(n * n) * sizeof(double));
-    double *x = (double *)aligned_alloc(64, (size_t)n * sizeof(double));
-    double *y = (double *)aligned_alloc(64, (size_t)n * sizeof(double));
+    double *A = (double *)malloc((size_t)(n * n) * sizeof(double));
+    double *x = (double *)malloc((size_t)n * sizeof(double));
+    double *y = (double *)malloc((size_t)n * sizeof(double));
 
     for (i = 0; i < n * n; i++) A[i] = (double)(i % 100) * 0.01;
     for (i = 0; i < n; i++) x[i] = 1.0;

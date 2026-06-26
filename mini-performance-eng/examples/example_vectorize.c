@@ -70,8 +70,8 @@ int main(void)
     printf("\n=== Strip Mining Demo ===\n");
     {
         size_t m = 100;
-        float *x = (float *)aligned_alloc(64, m * sizeof(float));
-        float *y = (float *)aligned_alloc(64, m * sizeof(float));
+        float *x = (float *)vec_aligned_malloc(m * sizeof(float), 64);
+        float *y = (float *)vec_aligned_malloc(m * sizeof(float), 64);
         for (size_t i = 0; i < m; i++) { x[i] = (float)i; y[i] = 0.0f; }
         vec_saxpy_strip_mined(m, 2.0f, x, y, 8);
         printf("  strip_mined saxpy(100, vec_len=8)\n");

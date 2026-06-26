@@ -30,8 +30,8 @@ scaling_point_t ag_compute_point(double parallel_fraction, int num_procs)
     pt.amdahl_speedup = 1.0 / ((1.0 - parallel_fraction) +
                                 parallel_fraction / n);
 
-    /* Gustafson */
-    pt.gustafson_speedup = n - parallel_fraction * (n - 1.0);
+    /* Gustafson: S = n - alpha*(n-1) = 1 + p*(n-1) where alpha=1-p */
+    pt.gustafson_speedup = 1.0 + parallel_fraction * (n - 1.0);
 
     /* Efficiency: speedup / N */
     pt.efficiency = pt.amdahl_speedup / n;

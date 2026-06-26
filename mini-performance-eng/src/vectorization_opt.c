@@ -3,6 +3,13 @@
 #include <string.h>
 #include <math.h>
 
+#if defined(__AVX__) || defined(__AVX2__) || defined(__AVX512F__)
+#include <immintrin.h>
+#endif
+#if defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
+
 double *vec_alloc_aligned(size_t n)
 {
     return vec_aligned_alloc(n);

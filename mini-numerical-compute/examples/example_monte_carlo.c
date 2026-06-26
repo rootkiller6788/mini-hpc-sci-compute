@@ -1,6 +1,7 @@
 #include <stdio.h>
+#include <stdlib.h>
 #include <math.h>
-#include "./monte_carlo_mc.h"
+#include "monte_carlo_mc.h"
 
 static double f_square(double x) { return x*x; }
 static double f_gauss_2d(const double* x) { return exp(-0.5*(x[0]*x[0] + x[1]*x[1])); }

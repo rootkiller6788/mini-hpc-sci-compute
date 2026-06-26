@@ -50,4 +50,27 @@ double mc_stratified_1d(double (*f)(double), double a, double b,
 /* --- Error Estimation --- */
 double mc_error_estimate(const double* samples, int n, double* mean_out);
 
+/* L5: Gibbs sampling (component-wise MCMC, Geman & Geman 1984) */
+void mc_gibbs_sampler(void (*sample_conditional)(int comp, const double* x,
+                       double* xnew, unsigned int* seed),
+                       int dim, double* x, int burn_in, int n_samples,
+                       double** samples, unsigned int* seed);
+
+/* L8: Antithetic variates (variance reduction) */
+double mc_antithetic_1d(double (*f)(double), double a, double b,
+                         int n_pairs, unsigned int* seed);
+
+/* L8: Control variates (variance reduction, Rubinstein 1981) */
+double mc_control_variate_1d(double (*f)(double),
+                              double (*g)(double), double mu_g,
+                              double a, double b, int n, unsigned int* seed);
+
+/* L8: Randomized QMC (Cranley-Patterson rotation) */
+double mc_randomized_qmc_1d(double (*f)(double), double a, double b,
+                             int n, int m_shifts, unsigned int* seed);
+
+/* L7: European call option pricing (Black-Scholes MC) */
+double mc_european_call_price(double S0, double K, double r, double sigma,
+                               double T, int n_paths, unsigned int* seed);
+
 #endif

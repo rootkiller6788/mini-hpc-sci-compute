@@ -200,15 +200,6 @@ void gemm_loop_order(const double *a, const double *b, double *c,
     }
 }
 
-static void add_matrices(int ma, int na, const double *a, int lda,
-                         int mb, int nb, const double *b, int ldb,
-                         double *c, int ldc)
-{
-    for (int i = 0; i < ma; i++)
-        for (int j = 0; j < nb; j++)
-            c[i * ldc + j] = a[i * lda + j] + b[i * ldb + j];
-}
-
 static void mul_matrices_recursive(const double *a, const double *b, double *c,
                                    int m, int n, int k,
                                    int ar, int ac, int br, int bc, int cr, int cc,
@@ -305,12 +296,19 @@ void prefetch_range(const void *addr, size_t bytes, int temporal)
     size_t cache_lines = (bytes + CACHE_LINE_SIZE - 1) / CACHE_LINE_SIZE;
     const char *ptr = (const char *)addr;
     for (size_t i = 0; i < cache_lines; i++) {
+        if (temporal) {
 #ifdef _MSC_VER
-        _mm_prefetch(ptr + i * CACHE_LINE_SIZE,
-                     temporal ? _MM_HINT_T0 : _MM_HINT_NTA);
+            _mm_prefetch(ptr + i * CACHE_LINE_SIZE, _MM_HINT_T0);
 #else
-        __builtin_prefetch(ptr + i * CACHE_LINE_SIZE, 0, temporal ? 3 : 0);
+            __builtin_prefetch(ptr + i * CACHE_LINE_SIZE, 0, 3);
 #endif
+        } else {
+#ifdef _MSC_VER
+            _mm_prefetch(ptr + i * CACHE_LINE_SIZE, _MM_HINT_NTA);
+#else
+            __builtin_prefetch(ptr + i * CACHE_LINE_SIZE, 0, 0);
+#endif
+        }
     }
 }
 
