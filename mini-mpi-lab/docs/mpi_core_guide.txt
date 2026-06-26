@@ -1,0 +1,231 @@
+===============================================================================
+  mini-mpi-lab — MPI Core Guide: Point-to-Point, Collectives, Datatypes
+  C99 Educational Simulation Framework
+===============================================================================
+
+1. OVERVIEW
+-----------
+This document provides an educational guide to the MPI (Message Passing
+Interface) concepts implemented in mini-mpi-lab. The library simulates MPI
+communication within a single OS process for learning purposes.
+
+2. MPI INITIALIZATION AND ENVIRONMENT
+--------------------------------------
+Every MPI program begins with mpi_init() and ends with mpi_finalize():
+
+    int main(int argc, char *argv[]) {
+        mpi_init(&argc, &argv);
+        int rank, size;
+        mpi_comm_rank(MPI_COMM_WORLD, &rank);
+        mpi_comm_size(MPI_COMM_WORLD, &size);
+        printf("Hello from rank %d of %d\n", rank, size);
+        mpi_finalize();
+        return 0;
+    }
+
+Key concepts:
+  - MPI_COMM_WORLD is the default communicator containing all processes.
+  - Each process has a unique rank (0 to size-1).
+  - mpi_initialized() and mpi_finalized() check MPI state.
+
+3. POINT-TO-POINT COMMUNICATION
+---------------------------------
+
+3.1 Blocking Send/Recv
+
+    MPI_Send(buf, count, type, dest, tag, comm)
+    MPI_Recv(buf, count, type, src, tag, comm, &status)
+
+  - Blocking: the call does not return until the buffer is safe to reuse.
+  - Send may return as soon as the message is buffered (standard mode).
+  - Recv waits until a matching message arrives.
+  - Tags and source ranks enable message matching.
+  - Wildcards: MPI_ANY_SOURCE, MPI_ANY_TAG.
+
+3.2 MPI_Status
+
+    typedef struct {
+        int source;     // sender rank
+        int tag;        // message tag
+        int error;      // error code
+        int count;      // number of elements received
+        bool cancelled; // was the recv cancelled?
+    } MpiStatus;
+
+  - Use mpi_get_count(&status, MPI_INT, &count) to get element count.
+  - mpi_probe() and mpi_iprobe() check for incoming messages without consuming.
+
+3.3 Non-Blocking Communication
+
+    MPI_Isend / MPI_Irecv + MPI_Wait / MPI_Test
+
+  - Non-blocking calls return immediately with a request handle.
+  - mpi_wait() blocks until the operation completes.
+  - mpi_test() checks without blocking.
+  - mpi_waitall(), mpi_waitany(), mpi_waitsome() handle multiple requests.
+  - Enables computation/communication overlap.
+
+3.4 Communication Modes
+
+    Standard:   MPI_Send   — may buffer or block (implementation choice)
+    Buffered:   MPI_Bsend  — requires user-attached buffer (mpi_buffer_attach)
+    Synchronous: MPI_Ssend — sender waits for matching recv to be posted
+    Ready:      MPI_Rsend  — assumes recv already posted; error otherwise
+
+3.5 Deadlock Detection
+
+    mpi_deadlock_detect_sim() analyzes the Wait-For Graph to detect cycles.
+    A deadlock occurs when processes are circularly waiting for each other.
+
+4. COLLECTIVE COMMUNICATION
+-----------------------------
+
+4.1 Barrier
+
+    mpi_barrier(comm) — all processes block until every process in the
+    communicator has called it. Implementations:
+      - Linear:      O(P) messages — simple gather + broadcast
+      - Tree:        O(log P) — fan-in / fan-out over a virtual tree
+      - Dissemination: O(log P) — butterfly/bruck pattern
+      - Ring:        O(P) — token passes around a ring
+
+4.2 Broadcast
+
+    mpi_bcast(buf, count, type, root, comm)
+    One process (root) sends data to all others.
+    Algorithms: flat tree, binomial tree, scatter+allgather.
+
+4.3 Reduce
+
+    mpi_reduce(sendbuf, recvbuf, count, type, op, root, comm)
+    All processes contribute; result placed at root.
+    Operators: MPI_SUM, MPI_MAX, MPI_MIN, MPI_PROD, MPI_LAND, MPI_BAND, etc.
+
+4.4 Allreduce
+
+    mpi_allreduce(sendbuf, recvbuf, count, type, op, comm)
+    Reduce result is available on ALL processes.
+    Algorithms:
+      - Recursive Doubling: O(log P) — each step doubles reach
+      - Ring:               O(P) — passes data in a ring
+      - Rabenseifner:       O(log P) — reduce-scatter + allgather
+      - Reduce+Bcast:       O(log P) — two-phase approach
+
+4.5 Other Collectives
+
+    Allgather:     each process gathers from all (including itself)
+    Scatter:       root distributes parts of its buffer to all
+    Gather:        root collects parts from all processes
+    ReduceScatter: reduce then scatter disjoint blocks
+    Alltoall:      each sends a distinct message to every other process
+    Scan/Exscan:   prefix sum (inclusive / exclusive)
+
+4.6 Cost Model
+
+    T = alpha * f(P) + beta * n * g(P)
+
+    alpha: startup latency per message (seconds)
+    beta:  transfer time per byte (seconds)
+    P:     number of processes
+    n:     message size in bytes
+    f(P), g(P): algorithm-dependent functions
+
+    Example costs (binomial tree for small messages):
+      Broadcast:    alpha * log2(P) + beta * n
+      Reduce:       alpha * log2(P) + beta * n
+      Allreduce:    2 * alpha * log2(P) + 2 * beta * n
+      Barrier:      alpha * log2(P)
+
+5. DATATYPES
+-------------
+
+5.1 Basic Types
+
+    MPI_INT, MPI_FLOAT, MPI_DOUBLE, MPI_CHAR, MPI_BYTE, etc.
+    Use mpi_type_size() and mpi_type_extent() to query type properties.
+
+5.2 Derived Types
+
+    Contiguous:  mpi_type_contiguous(count, oldtype, &newtype)
+    Vector:      mpi_type_vector(count, bl, stride, oldtype, &newtype)
+    Indexed:     mpi_type_indexed(count, blocklens[], displs[], old, &new)
+    Struct:      mpi_type_create_struct(count, blocklens[], displs[],
+                                        types[], &newtype)
+    Subarray:    mpi_type_create_subarray(ndims, sizes[], subsizes[],
+                                           starts[], order, old, &new)
+
+5.3 Type Lifecycle
+
+    mpi_type_commit(&dtype) — finalizes type; required before use in comm
+    mpi_type_free(&dtype)   — frees type resources
+
+5.4 Pack/Unpack
+
+    mpi_pack() / mpi_unpack() — manual serialization/deserialization
+    Useful for heterogeneous data layouts or external storage.
+
+6. COMMUNICATORS
+-----------------
+
+6.1 Communicator Management
+
+    mpi_comm_dup()  — duplicate a communicator
+    mpi_comm_free() — free a communicator
+    mpi_comm_split(comm, color, key, &newcomm) — partition processes
+      - Same color => same new communicator
+      - key determines rank ordering
+      - color = MPI_UNDEFINED => not in new comm
+
+6.2 Groups
+
+    mpi_comm_group() — get group of processes in a communicator
+    mpi_group_incl() / mpi_group_excl() — create subgroup
+    mpi_group_union(), mpi_group_intersection(), mpi_group_difference()
+
+6.3 Virtual Topologies
+
+    Cartesian: mpi_cart_create(comm, ndims, dims[], periods[], reorder, &new)
+      - 2D grid: processes have (row, col) coordinates
+      - mpi_cart_shift() finds neighbors in a given dimension
+      - Useful for stencil computations, PDE solvers
+
+    Graph: mpi_graph_create(comm, nnodes, index[], edges[], reorder, &new)
+      - Arbitrary neighbor relationships
+      - Neighbor collectives: mpi_neighbor_allgather(), etc.
+
+6.4 Intercommunicators
+
+    mpi_intercomm_create() — point-to-point between two groups
+    mpi_intercomm_merge()  — merge into single intracommunicator
+
+7. DEADLOCK PREVENTION PATTERNS
+--------------------------------
+
+  (a) Odd/even rank ordering:
+      if (rank % 2 == 0) { send; recv; } else { recv; send; }
+
+  (b) Non-blocking with waitall:
+      isend(); irecv(); waitall();
+
+  (c) MPI_Sendrecv:
+      Simultaneous send and recv (call it twice with swapped partners).
+
+8. PERFORMANCE CONSIDERATIONS
+------------------------------
+
+  - Use non-blocking operations for overlap.
+  - Choose appropriate collective algorithms for message size and process count.
+  - Vector types reduce the number of send/recv calls for non-contiguous data.
+  - Derived datatypes replace manual pack/unpack loops.
+  - Barrier is expensive; avoid unnecessary synchronization.
+  - MPI_Allreduce is more efficient than Reduce + Bcast.
+
+9. FURTHER READING
+-------------------
+  - MPI Standard: https://www.mpi-forum.org/docs/
+  - MPICH: https://www.mpich.org/
+  - Open MPI: https://www.open-mpi.org/
+  - "Using MPI" by Gropp, Lusk, Skjellum
+  - "Parallel Programming with MPI" by Peter Pacheco
+
+===============================================================================

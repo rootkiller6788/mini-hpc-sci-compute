@@ -1,0 +1,249 @@
+===============================================================================
+  mini-mpi-lab — MPI Parallel I/O Guide
+  C99 Educational Simulation Framework
+===============================================================================
+
+1. INTRODUCTION TO MPI-IO
+--------------------------
+MPI-IO (part of the MPI-2 standard) provides a portable interface for parallel
+file I/O. Key advantages over POSIX I/O in HPC:
+
+  - Single file shared by all processes (no need for per-rank files)
+  - Collective I/O optimizations (two-phase I/O, data sieving)
+  - File views for non-contiguous access patterns
+  - Atomicity and consistency semantics
+  - Portable across parallel file systems (Lustre, GPFS, BeeGFS, etc.)
+
+2. FILE OPENING AND CLOSING
+----------------------------
+
+    mpi_file_open(comm, filename, amode, info, &fh)
+    mpi_file_close(&fh)
+
+  Access modes (amode) are bitwise OR combinations:
+    MPI_MODE_RDONLY          read only
+    MPI_MODE_RDWR            read and write
+    MPI_MODE_WRONLY          write only
+    MPI_MODE_CREATE          create if not exists
+    MPI_MODE_EXCL            error if file exists
+    MPI_MODE_DELETE_ON_CLOSE delete file on close
+    MPI_MODE_UNIQUE_OPEN     file not concurrently opened
+    MPI_MODE_APPEND          append mode
+    MPI_MODE_SEQUENTIAL      sequential access hint
+
+  The info object allows passing hints to the file system:
+    mpi_info_create(&info);
+    mpi_info_set(info, "striping_unit", "1048576");
+    mpi_info_set(info, "striping_factor", "4");
+
+3. I/O METHODS
+---------------
+
+3.1 Explicit Offset I/O (Recommended)
+
+    mpi_file_read_at(fh, offset, buf, count, dtype, &status)
+    mpi_file_write_at(fh, offset, buf, count, dtype, &status)
+
+  - offset is an absolute byte position in the file.
+  - Each call is independent; no shared state.
+  - Thread-safe when processes use disjoint offsets.
+  - Best for fixed block patterns.
+
+  Collective variants:
+    mpi_file_read_at_all()  — all processes participate together
+    mpi_file_write_at_all() — collective write with potential optimization
+
+  Non-blocking variants:
+    mpi_file_iread_at()  — initiate, then mpi_wait()
+    mpi_file_iwrite_at() — initiate, then mpi_wait()
+
+3.2 Individual File Pointer I/O
+
+    mpi_file_read(fh, buf, count, dtype, &status)
+    mpi_file_write(fh, buf, count, dtype, &status)
+
+  - Each process has its own file pointer (like fopen/fread/fwrite).
+  - Sequential access is straightforward but IS NOT thread-safe between
+    multiple threads of the same process.
+  - File views affect the pointer position.
+
+3.3 Shared File Pointer I/O
+
+    mpi_file_read_shared(fh, buf, count, dtype, &status)
+    mpi_file_write_shared(fh, buf, count, dtype, &status)
+
+  - All processes share a single file pointer.
+  - Atomic updates via the file system.
+  - mpi_file_seek_shared() and mpi_file_get_position_shared() manage position.
+  - Useful for logging or work-queue patterns.
+
+3.4 Collective vs Independent I/O
+
+    Independent: Each process issues its own I/O calls independently.
+      - Simple, but can overwhelm file system with many small requests.
+
+    Collective: All processes in the communicator call the same I/O function
+    together.
+      - Enables two-phase I/O: processes aggregate small requests into large,
+        contiguous transfers.
+      - Data sieving: read large chunks and extract needed portions.
+      - Dramatically better performance at scale.
+
+4. FILE VIEWS
+--------------
+
+    mpi_file_set_view(fh, disp, etype, filetype, datarep, info)
+
+  A file view defines the "window" through which a process sees the file:
+
+    disp:     displacement from start of file (in bytes)
+    etype:    elementary datatype (unit of access, for consistency)
+    filetype: filetype — maps process memory layout to file layout
+    datarep:  "native" (raw binary), "external32" (portable), "internal"
+
+  Example: tile a 1000 x 1000 matrix across 4 processes in a 2x2 grid.
+    Process (0,0) sees rows 0..499, cols 0..499 (top-left quadrant).
+    Process (0,1) sees rows 0..499, cols 500..999 (top-right).
+    etc.
+
+  Use mpi_type_create_subarray() to build the filetype.
+
+5. STRIPING
+-----------
+Striping distributes a file across multiple storage devices (OSTs on Lustre).
+Two key parameters:
+
+    striping_unit:   size of a contiguous chunk on one OST (e.g., 1 MB)
+    striping_factor: number of OSTs across which to stripe (e.g., 4)
+
+  Guidelines:
+    - Large striping_unit (1-64 MB) for large sequential I/O.
+    - Small striping_unit (64 KB-1 MB) for small, random I/O.
+    - striping_factor = -1 uses all available OSTs (Lustre default).
+    - Striping is set via info hints at file creation time.
+
+  mpi_file_set_striping_hint(fh, unit, factor)
+
+6. COLLECTIVE BUFFERING (TWO-PHASE I/O)
+----------------------------------------
+Two-phase I/O is the most important MPI-IO optimization:
+
+  Phase 1: Processes exchange data so that each aggregator owns a large,
+           contiguous chunk of the file.
+  Phase 2: Aggregators perform fewer, larger I/O operations.
+
+  Configuration:
+    cb_buffer_size: size of the collective buffer (e.g., 16 MB)
+    cb_nodes:       number of aggregator nodes
+
+  mpi_file_set_cb_config_hint(fh, buffer_size, num_nodes)
+
+7. BENCHMARKING: MPI-IO vs POSIX I/O
+-------------------------------------
+
+  mini-mpi-lab includes a benchmarking framework:
+
+    MpiIoBenchmark bench;
+    mpi_io_benchmark_init(&bench);
+
+    // Run POSIX benchmark
+    mpi_io_benchmark_run_posix("testfile.dat", 100*1024*1024, 65536, &bench);
+
+    // Run MPI collective benchmark
+    MpiFile *fh;
+    mpi_file_open(MPI_COMM_WORLD, "testfile.dat", MPI_MODE_RDWR, NULL, &fh);
+    mpi_io_benchmark_run_mpi_collective(fh, 100*1024*1024, 65536, &bench);
+    mpi_file_close(&fh);
+
+    // Run MPI independent benchmark
+    mpi_file_open(MPI_COMM_WORLD, "testfile.dat", MPI_MODE_RDWR, NULL, &fh);
+    mpi_io_benchmark_run_mpi_independent(fh, 100*1024*1024, 65536, &bench);
+    mpi_file_close(&fh);
+
+    // Report results
+    mpi_io_benchmark_report(&bench);
+    mpi_io_benchmark_compare(&mpi_bench, &posix_bench);
+
+  Typical speedup: 2-10x for collective MPI-IO vs independent POSIX at scale.
+
+8. PERFORMANCE TIPS
+--------------------
+
+  (a) Use collective I/O whenever all processes read/write the same file.
+  (b) Set striping hints appropriate to your access pattern.
+  (c) Use large I/O blocks (at least 1 MB) to amortize system call overhead.
+  (d) Align I/O to stripe boundaries when possible.
+  (e) For non-contiguous access, define file views instead of seek+read loops.
+  (f) Use MPI_MODE_UNIQUE_OPEN if only your application accesses the file.
+  (g) Avoid shared file pointer I/O in performance-critical code paths.
+  (h) Prefer explicit offset I/O for random access patterns.
+  (i) Use non-blocking I/O to overlap computation with I/O.
+
+9. COMMON PITFALLS
+-------------------
+
+  - Forgetting mpi_file_close() leaks file handles.
+  - Using individual file pointers across threads causes races.
+  - File views not committed before I/O.
+  - Mismatched etype between processes causes undefined behavior.
+  - Writing beyond preallocated file size on some file systems.
+  - Not synchronizing (mpi_file_sync) before reading data just written.
+  - Assuming MPI-IO is always faster than POSIX; benchmark your pattern.
+
+10. FILE SYSTEM CONSIDERATIONS
+-------------------------------
+
+  Lustre:   Stripe across many OSTs. Use large stripe size for throughput.
+  GPFS:     Use block size matching GPFS block size. Enable data shipping.
+  BeeGFS:   Stripe per directory. Tune chunk size.
+  NFS:      Avoid parallel writes. Use file-per-process if possible.
+  Local SSD: MPI-IO overhead may exceed benefit. Benchmark first.
+
+11. API REFERENCE SUMMARY
+--------------------------
+
+  Open/Close:
+    mpi_file_open()          mpi_file_close()         mpi_file_delete()
+
+  Explicit Offset:
+    mpi_file_read_at()       mpi_file_write_at()
+    mpi_file_read_at_all()   mpi_file_write_at_all()
+    mpi_file_iread_at()      mpi_file_iwrite_at()
+
+  Individual Pointer:
+    mpi_file_read()          mpi_file_write()
+    mpi_file_read_all()      mpi_file_write_all()
+
+  Shared Pointer:
+    mpi_file_read_shared()   mpi_file_write_shared()
+    mpi_file_seek_shared()   mpi_file_get_position_shared()
+
+  Views:
+    mpi_file_set_view()      mpi_file_get_view()
+
+  Sync/Query:
+    mpi_file_sync()          mpi_file_get_size()
+    mpi_file_get_position()  mpi_file_seek()
+    mpi_file_set_size()      mpi_file_preallocate()
+    mpi_file_get_group()     mpi_file_get_amode()
+    mpi_file_set_info()      mpi_file_get_info()
+
+  Striping/Hints:
+    mpi_file_set_striping_hint()   mpi_file_get_striping_hint()
+    mpi_file_set_cb_config_hint()
+
+  Benchmark:
+    mpi_io_benchmark_init()      mpi_io_benchmark_run_posix()
+    mpi_io_benchmark_run_mpi_*() mpi_io_benchmark_report()
+    mpi_io_benchmark_compare()
+
+12. FURTHER READING
+--------------------
+  - MPI-2 / MPI-3 Standard, Chapter 13 (I/O)
+  - "Using MPI-2" by Gropp, Lusk, Thakur
+  - ROMIO User's Guide (ANL/MCS-TM-234)
+  - "Parallel I/O in Practice" tutorial at SC conferences
+  - Lustre documentation: https://wiki.lustre.org/
+  - GPFS documentation: https://www.ibm.com/docs/en/spectrum-scale
+
+===============================================================================
